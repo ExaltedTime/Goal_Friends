@@ -415,3 +415,17 @@ What mattered:
 - **Reminder notifications are off by default** (`Settings::notifications`, a checkbox in the Tasks tab). While off, reminders
   still advance their state silently, but no balloon, toast or nag bubble appears. The hotkey-conflict balloon is unaffected.
 - Hidden mode now redraws only every 5 seconds (nothing needs checking per second any more).
+
+## 22. The planner (v1.7)
+
+- A **full-window canvas** (Planner button on the bottom bar and a tab in the panel; the window grows to the whole work area while
+  it is open). Its basic cell is the **block**: rounded and coloured (eight colours, click the dot on the header), with a type
+  label (Project, Place or Time), a list of **items** and any number of **nested blocks**. Blocks are moved by their header,
+  widened by their corner (the height always fits the content) and dropped onto another block to nest inside it, or onto the
+  canvas to leave it. Plain **arrows** join blocks (no rules attached). The canvas pans by dragging or with the wheel.
+- **Items are real tasks.** Adding one creates a one-off task due today (size M, click the badge to change it, category = the
+  block's type and title); ticking it calls the normal completion, so it pays XP, Energy and Coins and shows in the Tasks tab.
+  Removing an unfinished item deletes its task; removing a block never deletes tasks.
+- Data: `planner.hpp/.cpp` (platform-free, tested) and `planner_ui.cpp`. Saved in `save.json` under `planner`; a file with a
+  parent cycle or a dangling arrow loads safely.
+- No stages (To do / Doing / Done) and no templates, by design.

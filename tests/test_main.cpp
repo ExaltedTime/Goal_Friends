@@ -588,6 +588,82 @@ static void testDungeonsAndItems() {
     CHECK(itemsFound > 0);
 }
 
+static void testPlanner() {
+    GameState g = fresh(38000);
+    const int a = plannerAddBlock(g, BlockKind::Project, 10, 20);
+    const int b = plannerAddBlock(g, BlockKind::Place, 300, 20);
+    const int c = plannerAddBlock(g, BlockKind::Time, 0, 0, a);   // starts nested in a
+    CHECK(a != b && b != c && findBlock(g, c)->parent == a);
+    CHECK(findBlock(g, a)->color != findBlock(g, b)->color);
+    // Nesting: blocks go into blocks, never into themselves or their own descendants.
+    CHECK(plannerSetParent(g, b, a, 5, 5) && findBlock(g, b)->parent == a);
+    CHECK(!plannerSetParent(g, a, c, 0, 0) && !plannerSetParent(g, a, a, 0, 0));
+    CHECK(!plannerSetParent(g, a, b, 0, 0));   // b is inside a
+    CHECK(plannerSetParent(g, b, -1, 400, 40) && findBlock(g, b)->parent == -1 && findBlock(g, b)->x == 400);
+    CHECK(plannerIsDescendant(g, c, a) && !plannerIsDescendant(g, a, c));
+    // Arrows: no self links, no duplicates, both ends must exist.
+    CHECK(plannerAddLink(g, a, b) && !plannerAddLink(g, a, b) && !plannerAddLink(g, a, a) && !plannerAddLink(g, a, 9999));
+    CHECK(plannerAddLink(g, b, a) && g.planner.links.size() == 2);
+    plannerRemoveLink(g, b, a);
+    CHECK(g.planner.links.size() == 1);
+    // Items are real tasks and pay the usual rewards.
+    const size_t tasksBefore = g.tasks.size();
+    const int item = plannerAddItem(g, a, "Write the report", Effort::L, T(38000));
+    CHECK(item > 0 && g.tasks.size() == tasksBefore + 1 && findBlock(g, a)->items.size() == 1);
+    CHECK(plannerAddItem(g, a, "", Effort::S, T(38000)) < 0 && plannerAddItem(g, 9999, "x", Effort::S, T(38000)) < 0);
+    CHECK(plannerItemState(g, item, 38000) == ItemState::Open);
+    const int xp0 = g.friends[0].xp + g.friends[0].level * 1000;
+    const int energy0 = g.energy;
+    CHECK(completeTask(g, item, T(38000)).ok);
+    CHECK(plannerItemState(g, item, 38000) == ItemState::Done && g.energy == energy0 + energyFor(Effort::L));
+    CHECK(g.friends[0].xp + g.friends[0].level * 1000 != xp0 || g.friends[0].level == kMaxLevel);
+    // Removing an open item deletes its task; a finished one stays in the history.
+    const int item2 = plannerAddItem(g, a, "Another", Effort::S, T(38000));
+    plannerRemoveItem(g, a, item2, 38000);
+    CHECK(findTask(g, item2) == nullptr && findBlock(g, a)->items.size() == 1);
+    plannerRemoveItem(g, a, item, 38000);
+    CHECK(findTask(g, item) != nullptr && findBlock(g, a)->items.empty());
+    // A task deleted elsewhere is pruned from its block.
+    const int item3 = plannerAddItem(g, b, "Gone soon", Effort::M, T(38000));
+    removeTask(g, item3);
+    CHECK(plannerItemState(g, item3, 38000) == ItemState::Gone);
+    plannerPrune(g, 38000);
+    CHECK(findBlock(g, b)->items.empty());
+    // Save and load keep everything.
+    const int keep = plannerAddItem(g, a, "Keep me", Effort::XL, T(38000));
+    findBlock(g, a)->title = "Quarterly \"plan\"";
+    findBlock(g, a)->color = 5;
+    findBlock(g, a)->w = 333;
+    const std::string path = (std::filesystem::temp_directory_path() / "gf_test_save3" / "save.json").string();
+    CHECK(saveToFile(g, path));
+    GameState h;
+    CHECK(loadFromFile(path, h));
+    CHECK(h.planner.blocks.size() == g.planner.blocks.size() && h.planner.links.size() == 1 && h.planner.nextId == g.planner.nextId);
+    const Block* ha = findBlock(h, a);
+    CHECK(ha && ha->title == "Quarterly \"plan\"" && ha->color == 5 && ha->w == 333 && ha->items.size() == 1 && ha->items[0] == keep);
+    CHECK(findBlock(h, c) && findBlock(h, c)->parent == a);
+    std::filesystem::remove_all(std::filesystem::path(path).parent_path());
+    // Removing a block removes what is nested inside it and every arrow touching them, but never the tasks.
+    const size_t tasksNow = g.tasks.size();
+    CHECK(plannerRemoveBlock(g, a));
+    CHECK(findBlock(g, a) == nullptr && findBlock(g, c) == nullptr && findBlock(g, b) != nullptr);
+    CHECK(g.planner.links.empty() && g.tasks.size() == tasksNow && !plannerRemoveBlock(g, a));
+    // A damaged file with a parent cycle or a dangling arrow loads safely.
+    GameState d = fresh(38001);
+    const int p = plannerAddBlock(d, BlockKind::Project, 0, 0), q = plannerAddBlock(d, BlockKind::Project, 0, 0, p);
+    findBlock(d, p)->parent = q;                       // cycle p -> q -> p
+    d.planner.links.push_back({p, 777});
+    const std::string path2 = (std::filesystem::temp_directory_path() / "gf_test_save4" / "save.json").string();
+    CHECK(saveToFile(d, path2));
+    GameState e;
+    CHECK(loadFromFile(path2, e));
+    CHECK(e.planner.links.empty());
+    int roots = 0;
+    for (const auto& blk : e.planner.blocks) if (blk.parent < 0) ++roots;
+    CHECK(roots >= 1);
+    std::filesystem::remove_all(std::filesystem::path(path2).parent_path());
+}
+
 static void testRosterVariety() {
     std::map<std::string, int> use;
     std::vector<std::vector<std::string>> sigs(allSpecies().size());
@@ -662,7 +738,7 @@ int main() {
         {"data", testData}, {"time", testTime}, {"recurrence", testRecurrence}, {"rewards", testRewards},
         {"streaks+sleepy", testStreaksAndSleepy}, {"late", testLate}, {"reminders", testReminders},
         {"eggs+evolution", testEggsAndEvolution}, {"shop+party", testShopAndParty}, {"save/load", testSaveLoad},
-        {"battle basics", testBattleBasics}, {"abilities", testAbilities}, {"dungeons+items", testDungeonsAndItems}, {"switch+catch", testSwitchAndCatch}, {"battle flow", testBattleFlow},
+        {"battle basics", testBattleBasics}, {"abilities", testAbilities}, {"dungeons+items", testDungeonsAndItems}, {"planner", testPlanner}, {"switch+catch", testSwitchAndCatch}, {"battle flow", testBattleFlow},
         {"areas+events", testAreasAndEvents}, {"roster variety", testRosterVariety}, {"sprites", testSprites}, {"simulation", testSimulation},
     };
     for (auto& t : tests) {

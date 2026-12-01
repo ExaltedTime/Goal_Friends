@@ -1,5 +1,6 @@
 // Immediate-mode UI for the desktop strip: world, panels and the battle screen.
 #pragma once
+#include <map>
 #include <memory>
 #include <string>
 #include <vector>
@@ -18,7 +19,7 @@ struct Input {
     bool backspace = false, enter = false, escape = false;
 };
 
-enum class Tab { None, Start, Tasks, Friends, Dex, Shop, Battle, Guide };
+enum class Tab { None, Start, Tasks, Friends, Dex, Shop, Battle, Planner, Guide };
 
 // A friend walking on the strip. Position is in ground cells (one cell = one sprite pixel) and moves in whole-cell steps
 // locked to the frame, so the motion is perfectly even instead of jittering between 2 and 6 pixel jumps.
@@ -94,6 +95,12 @@ private:
     void beginDungeon();
     void initBattleUi();
     void drawGuide(const Rect& b);
+    void drawPlanner(const Rect& b);
+    struct PlSize { float w, h; };
+    struct PlRect { float x, y, w, h, zoneY; };
+    PlSize plSize(int id);
+    void plPlace(int id, float ax, float ay);
+    void plDraw(int id, const Rect& canvas);
     void drawGround(float gy, float gh);
     void paintGround(float gy, float gh);
     void refreshDue();
@@ -168,6 +175,14 @@ private:
     gf::DungeonRun dungeon_;
     std::unique_ptr<gf::Battle> dungeonNext_;
     bool itemPicker_ = false;
+    // planner
+    float plPanX_ = 0, plPanY_ = 0, plPrevX_ = 0, plPrevY_ = 0;
+    bool plPanning_ = false, plLink_ = false, plMoved_ = false, plOnTitle_ = false;
+    int plDrag_ = -1, plResize_ = -1, plEdit_ = -1, plLinkFrom_ = -1, plSelLink_ = -1, plTarget_ = -1, plRaise_ = -1;
+    float plGrabX_ = 0, plGrabY_ = 0, plPressX_ = 0, plPressY_ = 0;
+    std::map<int, std::string> plAdd_;
+    std::map<int, PlSize> plSizes_;
+    std::map<int, PlRect> plRects_;
     float panelX_ = -1, panelLift_ = 0;   // dragged panel position (x in the window, lift above its default spot)
     bool panelDrag_ = false;
     float dragGrabX_ = 0, dragGrabY_ = 0;

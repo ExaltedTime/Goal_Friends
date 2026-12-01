@@ -738,6 +738,25 @@ json::Value toJson(const GameState& g) {
     o["battlesPlayed"] = g.battlesPlayed;
     o["lastArea"] = g.lastArea;
     o["lastDungeon"] = g.lastDungeon;
+    {
+        Value pl = Value::object();
+        pl["nextId"] = g.planner.nextId;
+        Value blocks = Value::array();
+        for (const auto& b : g.planner.blocks) {
+            Value v = Value::object();
+            v["id"] = b.id; v["kind"] = static_cast<int>(b.kind); v["title"] = b.title; v["color"] = b.color;
+            v["x"] = static_cast<double>(b.x); v["y"] = static_cast<double>(b.y); v["w"] = static_cast<double>(b.w); v["parent"] = b.parent;
+            Value items = Value::array();
+            for (int t : b.items) items.push(t);
+            v["items"] = items;
+            blocks.push(v);
+        }
+        pl["blocks"] = blocks;
+        Value links = Value::array();
+        for (const auto& l : g.planner.links) { Value v = Value::array(); v.push(l.from); v.push(l.to); links.push(v); }
+        pl["links"] = links;
+        o["planner"] = pl;
+    }
     o["dungeonsCleared"] = g.dungeonsCleared;
     {
         Value bag = Value::array();
@@ -843,6 +862,45 @@ bool fromJson(const json::Value& o, GameState& g) {
     n.battlesPlayed = o.at("battlesPlayed").asInt();
     n.lastArea = std::clamp(o.at("lastArea").asInt(), 0, kAreaCount - 1);
     n.lastDungeon = std::clamp(o.at("lastDungeon").asInt(), 0, kDungeonCount - 1);
+    {
+        const auto& pl = o.at("planner");
+        n.planner.nextId = std::max(1, pl.at("nextId").asInt(1));
+        for (const auto& v : pl.at("blocks").arr()) {
+            Block b;
+            b.id = v.at("id").asInt();
+            b.kind = static_cast<BlockKind>(std::clamp(v.at("kind").asInt(), 0, 2));
+            b.title = v.at("title").asStr();
+            b.color = std::clamp(v.at("color").asInt(), 0, kBlockColors - 1);
+            b.x = static_cast<float>(v.at("x").asNum());
+            b.y = static_cast<float>(v.at("y").asNum());
+            b.w = std::clamp(static_cast<float>(v.at("w").asNum(260)), 180.f, 900.f);
+            b.parent = v.at("parent").asInt(-1);
+            for (const auto& it : v.at("items").arr()) b.items.push_back(it.asInt());
+            if (b.id > 0) { n.planner.nextId = std::max(n.planner.nextId, b.id + 1); n.planner.blocks.push_back(std::move(b)); }
+        }
+        // Drop dangling parents and arrows so a damaged file can never create a cycle or a missing reference.
+        for (auto& b : n.planner.blocks) {
+            bool ok = b.parent < 0;
+            for (const auto& p : n.planner.blocks) if (p.id == b.parent && p.id != b.id) ok = true;
+            if (!ok) b.parent = -1;
+        }
+        for (auto& b : n.planner.blocks) {
+            int cur = b.parent, guard = 0;
+            while (cur >= 0 && guard++ < 1000) {
+                if (cur == b.id) { b.parent = -1; break; }
+                int next = -1;
+                for (const auto& p : n.planner.blocks) if (p.id == cur) next = p.parent;
+                cur = next;
+            }
+        }
+        for (const auto& v : pl.at("links").arr()) {
+            if (v.arr().size() < 2) continue;
+            const int a = v.arr()[0].asInt(), c2 = v.arr()[1].asInt();
+            bool ha = false, hc = false;
+            for (const auto& b : n.planner.blocks) { if (b.id == a) ha = true; if (b.id == c2) hc = true; }
+            if (ha && hc && a != c2) n.planner.links.push_back({a, c2});
+        }
+    }
     n.dungeonsCleared = o.at("dungeonsCleared").asInt();
     for (size_t i = 0; i < o.at("bag").arr().size() && i < n.bag.size(); ++i) n.bag[i] = std::max(0, o.at("bag").arr()[i].asInt());
     n.rngSeed = static_cast<uint32_t>(o.at("rngSeed").asInt64(12345));

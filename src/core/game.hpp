@@ -13,6 +13,7 @@
 #include "data.hpp"
 #include "items.hpp"
 #include "json.hpp"
+#include "planner.hpp"
 #include "timeutil.hpp"
 
 namespace gf {
@@ -88,6 +89,7 @@ struct GameState {
     int bossesWon = 0, battlesWon = 0, battlesPlayed = 0;
     int lastArea = 0;
     int lastDungeon = 0;
+    Planner planner;
     int dungeonsCleared = 0;
     std::array<int, ItCount> bag{};  // owned, unequipped items by id
     std::vector<ReminderState> reminders;
@@ -193,6 +195,23 @@ bool startDungeon(GameState& g, int id, tu::Time now, DungeonRun& run, std::uniq
 Result dungeonFloorOver(GameState& g, DungeonRun& run, const Battle& b, std::unique_ptr<Battle>& next);
 // Pay out collected loot (called by dungeonFloorOver when the run ends; exposed for leaving early).
 Result dungeonCollect(GameState& g, DungeonRun& run, bool cleared);
+
+// ---- Planner ----
+// Items are real tasks: adding one creates a task, ticking one completes it (completeTask), so it pays the usual rewards.
+enum class ItemState { Open, Done, Gone };
+Block* findBlock(GameState& g, int id);
+const Block* findBlock(const GameState& g, int id);
+int plannerAddBlock(GameState& g, BlockKind kind, float x, float y, int parent = -1);
+bool plannerRemoveBlock(GameState& g, int id);   // also removes nested blocks and their arrows; the tasks stay in the task list
+bool plannerIsDescendant(const GameState& g, int id, int ancestor);   // true when id is ancestor itself or inside it
+bool plannerSetParent(GameState& g, int id, int newParent, float x, float y);   // newParent -1 = top level; refuses cycles
+void plannerRaise(GameState& g, int id);
+int plannerAddItem(GameState& g, int blockId, const std::string& title, Effort effort, tu::Time now);   // returns the task id, or -1
+void plannerRemoveItem(GameState& g, int blockId, int taskId, int day);
+ItemState plannerItemState(const GameState& g, int taskId, int day);
+bool plannerAddLink(GameState& g, int from, int to);
+void plannerRemoveLink(GameState& g, int from, int to);
+void plannerPrune(GameState& g, int day);   // drops items whose task no longer exists
 
 // ---- Save / load ----
 json::Value toJson(const GameState& g);
