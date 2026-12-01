@@ -222,6 +222,26 @@ void Ui::plDraw(int id, const Rect& canvas) {
     }
 }
 
+// ---- the planner window ---------------------------------------------------------
+
+void Ui::framePlanner(gfx::Gfx& gx, float W, float H, Input& in, double /*dt*/, long long nowMs, tu::Time now) {
+    gx_ = &gx; in_ = &in; W_ = W; H_ = H;
+    consumed_ = false; blocked_ = false; fieldClicked_ = false;
+    backgroundTick(nowMs, now);
+    if (in.escape && focusField_ >= 0) focusField_ = -1;
+    gx.fillRect(0, 0, W, H, rgba(20, 24, 36));
+    drawPlanner({12, 10, W - 24, H - 20});
+    float ty = H - 40 - 28.f * static_cast<float>(toasts_.size());
+    for (const auto& t : toasts_) {   // the same toasts as the strip shows, so ticking an item gives visible feedback here too
+        const float w = std::min(W - 20, gx.textWidth(t.text, 13, true) + 28);
+        const float a = std::min(1.f, t.life / 1.f);
+        gx.fillRect((W - w) / 2, ty, w, 24, gfx::withAlpha(rgba(10, 14, 24), 0.95f * a), 12);
+        gx.text(t.text, (W - w) / 2, ty, w, 24, 13, gfx::withAlpha(kText, a), TF_CENTER | TF_VCENTER | gfx::TF_BOLD);
+        ty += 28;
+    }
+    if (in.pressed && !fieldClicked_) focusField_ = -1;
+}
+
 // ---- the whole screen ---------------------------------------------------------
 
 void Ui::drawPlanner(const Rect& b) {
@@ -254,7 +274,7 @@ void Ui::drawPlanner(const Rect& b) {
     if (button(tx, ty, 100, 30, "Reset view", kBtn, true, 12)) { plPanX_ = 0; plPanY_ = 0; }
     tx += 112;
     gx_->text("Drag a header to move a block, drop it on another block to put it inside, drag the corner to resize. Items are real tasks.",
-              tx, ty, b.x + b.w - tx, 30, 11, kDim, TF_VCENTER);
+              tx, ty, std::max(0.f, b.x + b.w - tx), 30, 11, kDim, TF_VCENTER);
 
     // canvas
     const Rect canvas{b.x, b.y + 40, b.w, b.h - 40};

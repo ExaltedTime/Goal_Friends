@@ -15,7 +15,7 @@ What's in it:
 - One-off and recurring tasks (daily, chosen weekdays, every N days, weekly, monthly), time windows, grace period,
   per-task streaks, optional reminder notifications (off by default) with nudges, snooze and quiet hours (22:00 to 08:00)
 - XP, levels (1 to 50), evolution, Energy, Coins, global streak, "sleepy" friends after a missed day
-- Planner: a full-window canvas of coloured, rounded blocks that nest inside each other and are joined by arrows; their items
+- Planner (opened from the Tasks tab, in its own resizable window): a canvas of coloured, rounded blocks that nest inside each other and are joined by arrows; their items
   are real tasks that pay out when ticked
 - Shop (Eggs hatch after 5 completed tasks; Catch Charms), party of 6 plus a Box, dex of 31 friends
 - 150 friends with 600 unique moves and ability-themed pixel art

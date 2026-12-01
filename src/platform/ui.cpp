@@ -114,7 +114,6 @@ std::vector<std::string> Ui::takeBalloons() {
 }
 
 float Ui::desiredHeight() const {
-    if (tab_ == Tab::Planner) return 100000.f;   // the planner takes the whole work area (the host clamps it)
     return tab_ == Tab::None ? kStrip : kStrip + kPanelH + 8 + panelLift_;
 }
 
@@ -188,6 +187,13 @@ void Ui::bar(float x, float y, float w, float h, double frac, gfx::Color c) {
 void Ui::backgroundTick(long long nowMs, tu::Time now) {
     nowMs_ = nowMs;
     now_ = now;
+    // Toasts age by wall-clock time, so they expire the same whichever window (strip or planner) is drawing.
+    if (toastMs_ > 0 && nowMs > toastMs_) {
+        const float s = static_cast<float>(nowMs - toastMs_) / 1000.f;
+        for (auto& t : toasts_) t.life -= s;
+        toasts_.erase(std::remove_if(toasts_.begin(), toasts_.end(), [](const Toast& t) { return t.life <= 0; }), toasts_.end());
+    }
+    toastMs_ = nowMs;
 }
 
 void Ui::refreshDue() {
@@ -214,8 +220,6 @@ void Ui::frame(gfx::Gfx& gx, float W, float H, Input& in, double dt, long long n
     dueTimer_ -= static_cast<float>(dt);
     if (dueTimer_ <= 0 || dirty_) refreshDue();
     if (!toasts_.empty()) animating_ = true;
-    for (auto& t : toasts_) t.life -= static_cast<float>(dt);
-    toasts_.erase(std::remove_if(toasts_.begin(), toasts_.end(), [](const Toast& t) { return t.life <= 0; }), toasts_.end());
 
     if (in.escape) {
         if (focusField_ >= 0) focusField_ = -1;
@@ -357,13 +361,12 @@ void Ui::paintGround(float gy, float gh) {
 
 // 14x14 pixel icons for the bottom bar: '#' draws in the body colour, '+' in the accent colour.
 void Ui::drawTabIcon(Tab t, float x, float y, float cell, gfx::Color body, gfx::Color accent) {
-    static const char* const kIcons[7][14] = {
+    static const char* const kIcons[6][14] = {
         {"##############", "#............#", "#..........++#", "#.........++.#", "#........++..#", "#.++....++...#", "#..++..++....#", "#...++++.....#", "#....++......#", "#............#", "#............#", "#............#", "#............#", "##############"},
         {"..............", "..##......##..", ".####....####.", ".############.", "##############", "###..####..###", "###..####..###", "##############", "#####+..+#####", "##############", ".############.", "..##########..", "...########...", ".............."},
         {"..............", "..###########.", ".#..........#.", ".#.+++++++..#.", ".#..........#.", ".#.########.#.", ".#..........#.", ".#.########.#.", ".#..........#.", ".#.#####....#.", ".#..........#.", ".############.", "..###########.", ".............."},
         {"..............", ".....####.....", "....#....#....", "....#....#....", "..##########..", ".#..........#.", ".#....++....#.", ".#...+..+...#.", ".#...+..+...#.", ".#....++....#.", ".#..........#.", "..##########..", "..............", ".............."},
         {"##..........##", "###........###", ".###......###.", "..###....###..", "...###..###...", "....######....", ".....####.....", "....######....", "...###..###...", "..+##....##+..", ".+++......+++.", "..+........+..", "..............", ".............."},
-        {"..............", ".######.......", ".#....#.......", ".#....#.......", ".######.......", "...+..........", "...+..........", "...+++++++....", "........+.....", ".....#######..", ".....#.....#..", ".....#.....#..", ".....#######..", ".............."},
         {"..............", "....######....", "...########...", "..###....###..", "..###....###..", "........###...", ".......###....", "......###.....", "......###.....", "..............", "......###.....", "......###.....", "..............", ".............."}
     };
     int idx = -1;
@@ -373,8 +376,7 @@ void Ui::drawTabIcon(Tab t, float x, float y, float cell, gfx::Color body, gfx::
         case Tab::Dex: idx = 2; break;
         case Tab::Shop: idx = 3; break;
         case Tab::Battle: idx = 4; break;
-        case Tab::Planner: idx = 5; break;
-        case Tab::Guide: idx = 6; break;
+        case Tab::Guide: idx = 5; break;
         default: return;
     }
     for (int r = 0; r < 14; ++r) {
@@ -521,7 +523,7 @@ void Ui::drawWorld(float dt) {
 
     // Bottom-bar buttons are pixel icons (names show on hover); the names stay on the tabs inside the panel.
     struct TabBtn { Tab t; const char* label; };
-    const TabBtn tabs[] = {{Tab::Tasks, "Tasks"}, {Tab::Friends, "Friends"}, {Tab::Dex, "Dex"}, {Tab::Shop, "Shop"}, {Tab::Battle, "Battle"}, {Tab::Planner, "Planner"}, {Tab::Guide, "Guide"}};
+    const TabBtn tabs[] = {{Tab::Tasks, "Tasks"}, {Tab::Friends, "Friends"}, {Tab::Dex, "Dex"}, {Tab::Shop, "Shop"}, {Tab::Battle, "Battle"}, {Tab::Guide, "Guide"}};
     const int nTabs = static_cast<int>(sizeof(tabs) / sizeof(tabs[0]));
     const float bw = 46, bh = 36, bgap = 6;
     const float icell = groundCell(*gx_);
@@ -558,28 +560,26 @@ void Ui::drawWorld(float dt) {
 // ---------------------------------------------------------------------------
 
 void Ui::drawPanel() {
-    const bool full = tab_ == Tab::Planner;   // the planner fills the window instead of the usual 1000-pixel panel
-    const float pw = full ? W_ - 12.f : std::min(1000.f, W_ - 24.f);
-    const float ph = full ? H_ - kStrip - 8.f : std::min(kPanelH, H_ - kStrip - 8.f);
+    const float pw = std::min(1000.f, W_ - 24.f);
+    const float ph = std::min(kPanelH, H_ - kStrip - 8.f);
     // The panel can be dragged by its top bar: sideways freely, and upwards by growing the (bottom-anchored) window.
     panelLift_ = std::clamp(panelLift_, 0.f, std::max(0.f, H_ - (kStrip + kPanelH + 8.f)));
     if (panelX_ < 0) panelX_ = (W_ - pw) / 2;
     panelX_ = std::clamp(panelX_, 0.f, std::max(0.f, W_ - pw));
-    if (panelDrag_ && !full) {
+    if (panelDrag_) {
         if (!in_->down) panelDrag_ = false;
         else if (in_->mx >= 0) {
             panelX_ = std::clamp(in_->mx - dragGrabX_, 0.f, std::max(0.f, W_ - pw));
             panelLift_ = std::max(0.f, panelLift_ - (in_->my - dragGrabY_));   // keeps the grabbed point under the cursor
         }
     }
-    panelDrag_ = panelDrag_ && !full;
-    panel_ = {full ? 6.f : panelX_, 0, pw, ph};
+    panel_ = {panelX_, 0, pw, ph};
     card(panel_.x, panel_.y, pw, ph, kBg);
     gx_->strokeRect(panel_.x, panel_.y, pw, ph, rgba(80, 92, 130), 1.5f, 10);
 
     if (tab_ != Tab::Start) {
         struct T { Tab t; const char* n; };
-        const T tabs[] = {{Tab::Tasks, "Tasks"}, {Tab::Friends, "Friends"}, {Tab::Dex, "Dex"}, {Tab::Shop, "Shop"}, {Tab::Battle, "Battle"}, {Tab::Planner, "Planner"}, {Tab::Guide, "Guide"}};
+        const T tabs[] = {{Tab::Tasks, "Tasks"}, {Tab::Friends, "Friends"}, {Tab::Dex, "Dex"}, {Tab::Shop, "Shop"}, {Tab::Battle, "Battle"}, {Tab::Guide, "Guide"}};
         float x = panel_.x + 12;
         for (const auto& t : tabs) {
             if (button(x, 10, 88, 30, t.n, tab_ == t.t ? kBlue : kBtn, true, 13)) tab_ = t.t;
@@ -588,13 +588,13 @@ void Ui::drawPanel() {
         gx_->text("Energy " + std::to_string(g_.energy) + "   Coins " + std::to_string(g_.coins), x + 10, 10, 300, 30, 13, kAccent, TF_VCENTER | TF_BOLD);
         if (button(panel_.x + pw - 44, 10, 32, 30, "X", rgba(120, 50, 50), true, 13)) tab_ = Tab::None;
     }
-    if (!full && !panelDrag_ && in_->pressed && !consumed_ && !blocked_ && hover(panel_.x, 0, pw, 48)) {
+    if (!panelDrag_ && in_->pressed && !consumed_ && !blocked_ && hover(panel_.x, 0, pw, 48)) {
         panelDrag_ = true;
         dragGrabX_ = in_->mx - panel_.x;
         dragGrabY_ = in_->my;
         consumed_ = true;
     }
-    if (!full && hover(panel_.x, 0, pw, 48) && !blocked_) gx_->fillRect(panel_.x + pw / 2 - 20, 4, 40, 3, rgba(120, 135, 175, 160), 1);   // grip hint
+    if (hover(panel_.x, 0, pw, 48) && !blocked_) gx_->fillRect(panel_.x + pw / 2 - 20, 4, 40, 3, rgba(120, 135, 175, 160), 1);   // grip hint
     const Rect body{panel_.x + 16, 54, pw - 32, ph - 70};   // (the planner uses the same body rectangle, full width)
     switch (tab_) {
         case Tab::Start: drawStart(body); break;
@@ -603,7 +603,6 @@ void Ui::drawPanel() {
         case Tab::Dex: drawDex(body); break;
         case Tab::Shop: drawShop(body); break;
         case Tab::Battle: drawBattle(body); break;
-        case Tab::Planner: drawPlanner(body); break;
         case Tab::Guide: drawGuide(body); break;
         default: break;
     }
@@ -705,6 +704,7 @@ void Ui::drawTasks(const Rect& b) {
     // Sub-tabs
     if (button(b.x, b.y, 96, 28, "Today", taskView_ == 0 ? kBlue : kBtn)) taskView_ = 0;
     if (button(b.x + 102, b.y, 110, 28, "All tasks", taskView_ == 1 ? kBlue : kBtn)) taskView_ = 1;
+    if (button(b.x + 226, b.y, 150, 28, "Open planner", rgba(130, 90, 200), true, 13)) plannerWanted_ = true;   // opens its own window (see main.cpp)
     const float ly = b.y + 36, lh = b.h - 36;
 
     gx_->pushClip(b.x, ly, lw, lh);
@@ -1653,10 +1653,10 @@ const std::vector<GuideSection>& guideSections() {
         }
         v.push_back({"Planner", {
             "# What it is",
-            "The Planner is a full-window canvas for organising your work. Open it with the Planner button on the bottom bar. It is made of blocks, the basic cell of everything.",
+            "The Planner is a canvas for organising your work. Open it from the Tasks tab with the Open planner button. It is a normal window of its own: it doesn't stay on top of other windows, it shows in the taskbar, and you can resize, move, minimise and close it whenever you like. Your changes are saved as you go.",
             "# Blocks",
             "- Add a Project, Place or Time block with the buttons on top. The type is just a label (click it to change it): use Place blocks for where you do things, Time blocks for a time of day, Project blocks for a goal.",
-            "- Click the round colour dot on a block to cycle through eight colours. Click a title to rename it.",
+            "- Click the round dot on a block's header to cycle through eight colours. Click a title to rename it.",
             "- Drag a block by its header to move it, and drag its bottom-right corner to make it wider. Its height always fits what is inside.",
             "- Drop a block onto another block to put it inside (as deep as you like). Drag it out onto the canvas to take it out again.",
             "- Drag empty canvas to pan, or use the mouse wheel. Reset view brings the origin back.",

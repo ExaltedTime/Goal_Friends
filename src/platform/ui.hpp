@@ -19,7 +19,7 @@ struct Input {
     bool backspace = false, enter = false, escape = false;
 };
 
-enum class Tab { None, Start, Tasks, Friends, Dex, Shop, Battle, Planner, Guide };
+enum class Tab { None, Start, Tasks, Friends, Dex, Shop, Battle, Guide };
 
 // A friend walking on the strip. Position is in ground cells (one cell = one sprite pixel) and moves in whole-cell steps
 // locked to the frame, so the motion is perfectly even instead of jittering between 2 and 6 pixel jumps.
@@ -65,6 +65,9 @@ public:
     bool effectsActive() const { return playing_ || !floats_.empty() || !toasts_.empty(); }
     // Keeps the clock current while the window is hidden.
     void backgroundTick(long long nowMs, tu::Time now);
+    // The planner lives in its own window: the host draws it with framePlanner() and opens it when this returns true.
+    void framePlanner(gfx::Gfx& gx, float W, float H, Input& in, double dt, long long nowMs, tu::Time now);
+    bool takePlannerRequest() { const bool w = plannerWanted_; plannerWanted_ = false; return w; }
 
     static constexpr float kStrip = 150.f;
     static constexpr float kPanelH = 520.f;
@@ -176,6 +179,8 @@ private:
     std::unique_ptr<gf::Battle> dungeonNext_;
     bool itemPicker_ = false;
     // planner
+    bool plannerWanted_ = false;
+    long long toastMs_ = 0;
     float plPanX_ = 0, plPanY_ = 0, plPrevX_ = 0, plPrevY_ = 0;
     bool plPanning_ = false, plLink_ = false, plMoved_ = false, plOnTitle_ = false;
     int plDrag_ = -1, plResize_ = -1, plEdit_ = -1, plLinkFrom_ = -1, plSelLink_ = -1, plTarget_ = -1, plRaise_ = -1;

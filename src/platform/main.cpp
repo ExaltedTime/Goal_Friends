@@ -20,6 +20,7 @@ constexpr UINT WM_TRAY = WM_APP + 1;
 constexpr UINT ID_TRAY = 1;
 constexpr UINT_PTR TIMER_FRAME = 1;
 constexpr UINT_PTR TIMER_SLOW = 2;
+constexpr UINT_PTR TIMER_PLANNER = 3;
 constexpr UINT CMD_TOGGLE = 100;
 constexpr UINT CMD_QUIT = 101;
 constexpr int HOTKEY_ID = 1;
@@ -52,6 +53,13 @@ struct App {
     long long perfFrames = 0;
     double perfRenderMs = 0, perfPresentMs = 0;
     ULONGLONG perfStart = 0;
+    // planner window: a normal, resizable, non-topmost window with its own renderer and input
+    HWND plHwnd = nullptr;
+    gfx::Gfx plGx;
+    bool plGxOk = false;
+    ui::Input plIn;
+    bool plTracking = false, plDirty = true;
+    ULONGLONG plLastRender = 0, plLastTick = 0;
 };
 
 App* g_app = nullptr;
@@ -132,11 +140,14 @@ void setFrameInterval(App& a, UINT ms) {
     SetTimer(a.hwnd, TIMER_FRAME, ms, nullptr);
 }
 
+void openPlanner(App& a);
+
 void renderFrame(App& a) {
     if (!a.visible) {
         a.ui->backgroundTick(static_cast<long long>(GetTickCount64()), localNow());
         if (a.ui->takeDirty()) a.needSave = true;
         for (const auto& b : a.ui->takeBalloons()) balloon(a, b);
+        if (a.ui->takePlannerRequest()) openPlanner(a);
         return;
     }
     const ULONGLONG nowMs = GetTickCount64();
@@ -211,6 +222,7 @@ void renderFrame(App& a) {
     }
     if (a.ui->takeDirty()) a.needSave = true;
     for (const auto& b : a.ui->takeBalloons()) balloon(a, b);
+    if (a.ui->takePlannerRequest()) openPlanner(a);
 
     // Frame rate follows need: fast right after input, medium while something moves or a panel is open, slow when the
     // strip is just sitting there.
@@ -323,18 +335,164 @@ void registerHotkey(App& a) {
     }
 }
 
-void pasteClipboard(App& a) {
-    if (!OpenClipboard(a.hwnd)) return;
+void pasteInto(HWND owner, ui::Input& in) {
+    if (!OpenClipboard(owner)) return;
     if (HANDLE h = GetClipboardData(CF_UNICODETEXT)) {
         if (const wchar_t* p = static_cast<const wchar_t*>(GlobalLock(h))) {
             std::wstring s(p);
             GlobalUnlock(h);
             for (auto& c : s) if (c == L'\r' || c == L'\n' || c == L'\t') c = L' ';
             if (s.size() > 120) s.resize(120);
-            a.in.paste += s;
+            in.paste += s;
         }
     }
     CloseClipboard();
+}
+void pasteClipboard(App& a) { pasteInto(a.hwnd, a.in); }
+
+// ---------------------------------------------------------------------------
+// The planner window
+// ---------------------------------------------------------------------------
+
+void renderPlanner(App& a) {
+    if (!a.plHwnd || !IsWindowVisible(a.plHwnd) || IsIconic(a.plHwnd)) return;
+    RECT rc;
+    GetClientRect(a.plHwnd, &rc);
+    const int pw = rc.right - rc.left, ph = rc.bottom - rc.top;
+    if (pw <= 0 || ph <= 0) return;
+    const ULONGLONG nowMs = GetTickCount64();
+    const double dt = a.plLastTick ? std::min(0.1, static_cast<double>(nowMs - a.plLastTick) / 1000.0) : 0.0;
+    a.plLastTick = nowMs;
+    if (!a.plGx.resize(pw, ph)) return;
+    a.plGx.setScale(a.scale);
+    if (!a.plGx.begin()) return;
+    a.ui->framePlanner(a.plGx, static_cast<float>(pw) / a.scale, static_cast<float>(ph) / a.scale, a.plIn, dt, static_cast<long long>(nowMs), localNow());
+    a.plGx.end();
+    HDC dc = GetDC(a.plHwnd);
+    BitBlt(dc, 0, 0, pw, ph, a.plGx.dc(), 0, 0, SRCCOPY);
+    ReleaseDC(a.plHwnd, dc);
+    a.plIn.pressed = false;
+    a.plIn.wheel = 0;
+    a.plIn.typed.clear();
+    a.plIn.paste.clear();
+    a.plIn.backspace = a.plIn.enter = a.plIn.escape = false;
+    a.plDirty = false;
+    a.plLastRender = nowMs;
+    if (a.ui->takeDirty()) a.needSave = true;
+}
+
+LRESULT CALLBACK plannerProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    App* a = g_app;
+    if (!a) return DefWindowProcW(hwnd, msg, wp, lp);
+    auto mouse = [&] {
+        a->plIn.mx = static_cast<float>(static_cast<short>(LOWORD(lp))) / a->scale;
+        a->plIn.my = static_cast<float>(static_cast<short>(HIWORD(lp))) / a->scale;
+        a->plDirty = true;
+    };
+    switch (msg) {
+        case WM_MOUSEMOVE:
+            mouse();
+            if (!a->plTracking) {
+                TRACKMOUSEEVENT t = {sizeof(t), TME_LEAVE, hwnd, 0};
+                TrackMouseEvent(&t);
+                a->plTracking = true;
+            }
+            if (GetTickCount64() - a->plLastRender >= 12) renderPlanner(*a);   // dragging stays smooth without drawing on every event
+            return 0;
+        case WM_MOUSELEAVE:
+            a->plIn.mx = a->plIn.my = -1;
+            a->plTracking = false;
+            a->plDirty = true;
+            return 0;
+        case WM_LBUTTONDOWN:
+            mouse();
+            a->plIn.down = a->plIn.pressed = true;
+            SetCapture(hwnd);
+            SetFocus(hwnd);
+            renderPlanner(*a);
+            return 0;
+        case WM_LBUTTONUP:
+            mouse();
+            a->plIn.down = false;
+            if (GetCapture() == hwnd) ReleaseCapture();
+            renderPlanner(*a);
+            return 0;
+        case WM_CAPTURECHANGED:
+            a->plIn.down = false;
+            return 0;
+        case WM_MOUSEWHEEL:
+            a->plIn.wheel += static_cast<float>(GET_WHEEL_DELTA_WPARAM(wp)) / WHEEL_DELTA;
+            a->plDirty = true;
+            renderPlanner(*a);
+            return 0;
+        case WM_CHAR: {
+            const wchar_t c = static_cast<wchar_t>(wp);
+            if (c == 8) a->plIn.backspace = true;
+            else if (c == 13) a->plIn.enter = true;
+            else if (c == 27) a->plIn.escape = true;
+            else if (c == 22) pasteInto(hwnd, a->plIn);
+            else if (c >= 32) a->plIn.typed += c;
+            renderPlanner(*a);
+            return 0;
+        }
+        case WM_TIMER:
+            if (wp == TIMER_PLANNER && (a->plDirty || GetTickCount64() - a->plLastRender >= 500)) renderPlanner(*a);
+            return 0;
+        case WM_SIZE:
+            a->plDirty = true;
+            if (wp != SIZE_MINIMIZED) renderPlanner(*a);
+            return 0;
+        case WM_PAINT: {
+            PAINTSTRUCT ps;
+            BeginPaint(hwnd, &ps);
+            EndPaint(hwnd, &ps);
+            a->plDirty = true;
+            renderPlanner(*a);
+            return 0;
+        }
+        case WM_ERASEBKGND:
+            return 1;
+        case WM_GETMINMAXINFO: {
+            auto* mm = reinterpret_cast<MINMAXINFO*>(lp);
+            mm->ptMinTrackSize.x = static_cast<LONG>(780 * a->scale);
+            mm->ptMinTrackSize.y = static_cast<LONG>(420 * a->scale);
+            return 0;
+        }
+        case WM_CLOSE:   // closing only hides it; the data lives in the game state and is already saved as you go
+            KillTimer(hwnd, TIMER_PLANNER);
+            ShowWindow(hwnd, SW_HIDE);
+            a->needSave = true;
+            return 0;
+        default:
+            break;
+    }
+    return DefWindowProcW(hwnd, msg, wp, lp);
+}
+
+void openPlanner(App& a) {
+    if (!a.plHwnd) {
+        if (!a.plGxOk) a.plGxOk = a.plGx.init();
+        if (!a.plGxOk) return;
+        WNDCLASSEXW wc = {};
+        wc.cbSize = sizeof(wc);
+        wc.lpfnWndProc = plannerProc;
+        wc.hInstance = a.inst;
+        wc.hIcon = LoadIconW(a.inst, MAKEINTRESOURCEW(1));
+        wc.hIconSm = a.trayIcon;
+        wc.hCursor = LoadCursor(nullptr, IDC_ARROW);
+        wc.lpszClassName = L"GoalFriendsPlanner";
+        RegisterClassExW(&wc);
+        const int w = static_cast<int>(1180 * a.scale), h = static_cast<int>(760 * a.scale);
+        const int sw = a.work.right - a.work.left, sh = a.work.bottom - a.work.top;
+        a.plHwnd = CreateWindowExW(0, wc.lpszClassName, L"Goal Friends - Planner", WS_OVERLAPPEDWINDOW,   // an ordinary window: not topmost, resizable
+                                   a.work.left + std::max(0, (sw - w) / 2), a.work.top + std::max(0, (sh - h) / 3), std::min(w, sw), std::min(h, sh), nullptr, nullptr, a.inst, nullptr);
+        if (!a.plHwnd) return;
+    }
+    ShowWindow(a.plHwnd, IsIconic(a.plHwnd) ? SW_RESTORE : SW_SHOW);
+    SetTimer(a.plHwnd, TIMER_PLANNER, 50, nullptr);
+    SetForegroundWindow(a.plHwnd);
+    a.plDirty = true;
+    renderPlanner(a);
 }
 
 LRESULT CALLBACK wndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
@@ -427,6 +585,7 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             saveNow(*a);
             return 0;
         case WM_DESTROY:
+            if (a->plHwnd) { DestroyWindow(a->plHwnd); a->plHwnd = nullptr; }
             UnregisterHotKey(hwnd, HOTKEY_ID);
             saveNow(*a);
             Shell_NotifyIconW(NIM_DELETE, &a->nid);

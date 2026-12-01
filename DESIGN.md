@@ -418,8 +418,9 @@ What mattered:
 
 ## 22. The planner (v1.7)
 
-- A **full-window canvas** (Planner button on the bottom bar and a tab in the panel; the window grows to the whole work area while
-  it is open). Its basic cell is the **block**: rounded and coloured (eight colours, click the dot on the header), with a type
+- A **canvas in its own window**, opened with the *Open planner* button in the Tasks tab. It is an ordinary resizable window
+  (`GoalFriendsPlanner`, not topmost, in the taskbar, closing only hides it) with its own Direct2D renderer and input, drawn on demand
+  plus a half-second tick for the caret. `Ui::framePlanner` draws it; toasts age by wall-clock time so both windows share them. Its basic cell is the **block**: rounded and coloured (eight colours, click the dot on the header), with a type
   label (Project, Place or Time), a list of **items** and any number of **nested blocks**. Blocks are moved by their header,
   widened by their corner (the height always fits the content) and dropped onto another block to nest inside it, or onto the
   canvas to leave it. Plain **arrows** join blocks (no rules attached). The canvas pans by dragging or with the wheel.
@@ -429,3 +430,8 @@ What mattered:
 - Data: `planner.hpp/.cpp` (platform-free, tested) and `planner_ui.cpp`. Saved in `save.json` under `planner`; a file with a
   parent cycle or a dangling arrow loads safely.
 - No stages (To do / Doing / Done) and no templates, by design.
+
+## 23. Planner moved into the Tasks tab (v1.8)
+
+- The Planner no longer has a bottom-bar icon or a panel tab; it opens from the Tasks tab into its own window (see section 22).
+  The bottom bar is back to six icons.
