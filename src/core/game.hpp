@@ -51,6 +51,7 @@ struct Task {
     int streak = 0;
     int createdDay = 0;
     int dueDay = 0;        // Once
+    std::vector<std::string> tags;   // free-form labels (lowercase, no duplicates); see normalizeTag
 };
 
 struct DueWindow { int start, end, graceEnd; };  // minute of day
@@ -196,6 +197,15 @@ Result dungeonFloorOver(GameState& g, DungeonRun& run, const Battle& b, std::uni
 // Pay out collected loot (called by dungeonFloorOver when the run ends; exposed for leaving early).
 Result dungeonCollect(GameState& g, DungeonRun& run, bool cleared);
 
+// ---- Tags ----
+// Tags are short free-form labels on tasks and planner blocks. They are stored lowercase without the leading '#'.
+std::string normalizeTag(const std::string& raw);                 // "" if nothing usable is left
+bool addTag(std::vector<std::string>& tags, const std::string& raw);   // false if empty, duplicate or the list is full (8)
+void removeTag(std::vector<std::string>& tags, const std::string& tag);
+// Pulls "#word" tokens out of a title ("Buy milk #errands") and returns them; the title is left without them.
+std::vector<std::string> extractTags(std::string& title);
+std::vector<std::string> allTags(const GameState& g);             // every tag in use on tasks and blocks, sorted
+
 // ---- Planner ----
 // Items are real tasks: adding one creates a task, ticking one completes it (completeTask), so it pays the usual rewards.
 enum class ItemState { Open, Done, Gone };
@@ -206,7 +216,7 @@ bool plannerRemoveBlock(GameState& g, int id);   // also removes nested blocks a
 bool plannerIsDescendant(const GameState& g, int id, int ancestor);   // true when id is ancestor itself or inside it
 bool plannerSetParent(GameState& g, int id, int newParent, float x, float y);   // newParent -1 = top level; refuses cycles
 void plannerRaise(GameState& g, int id);
-int plannerAddItem(GameState& g, int blockId, const std::string& title, Effort effort, tu::Time now);   // returns the task id, or -1
+int plannerAddItem(GameState& g, int blockId, const std::string& title, Effort effort, tu::Time now);   // returns the task id, or -1; "#tag" words in the title become tags
 void plannerRemoveItem(GameState& g, int blockId, int taskId, int day);
 ItemState plannerItemState(const GameState& g, int taskId, int day);
 bool plannerAddLink(GameState& g, int from, int to);

@@ -1,4 +1,6 @@
 #include <algorithm>
+#include <cctype>
+#include <set>
 
 #include "game.hpp"
 
@@ -77,11 +79,64 @@ void plannerRaise(GameState& g, int id) {
     }
 }
 
-int plannerAddItem(GameState& g, int blockId, const std::string& title, Effort effort, tu::Time now) {
+std::string normalizeTag(const std::string& raw) {
+    std::string out;
+    for (unsigned char c : raw) {
+        if (c == '#' && out.empty()) continue;
+        if (std::isspace(c) || c == ',') { if (!out.empty()) break; else continue; }
+        out += static_cast<char>(c < 0x80 ? std::tolower(c) : c);
+    }
+    if (out.size() > 24) {
+        out.resize(24);
+        while (!out.empty() && (static_cast<unsigned char>(out.back()) & 0xC0) == 0x80) out.pop_back();   // don't cut a character in half
+    }
+    return out;
+}
+
+bool addTag(std::vector<std::string>& tags, const std::string& raw) {
+    const std::string t = normalizeTag(raw);
+    if (t.empty() || tags.size() >= 8 || std::find(tags.begin(), tags.end(), t) != tags.end()) return false;
+    tags.push_back(t);
+    return true;
+}
+
+void removeTag(std::vector<std::string>& tags, const std::string& tag) {
+    tags.erase(std::remove(tags.begin(), tags.end(), tag), tags.end());
+}
+
+std::vector<std::string> extractTags(std::string& title) {
+    std::vector<std::string> tags;
+    std::string kept;
+    size_t i = 0;
+    while (i < title.size()) {
+        while (i < title.size() && std::isspace(static_cast<unsigned char>(title[i]))) ++i;
+        size_t j = i;
+        while (j < title.size() && !std::isspace(static_cast<unsigned char>(title[j]))) ++j;
+        if (j == i) break;
+        const std::string word = title.substr(i, j - i);
+        if (word.size() > 1 && word[0] == '#') addTag(tags, word);
+        else kept += (kept.empty() ? "" : " ") + word;
+        i = j;
+    }
+    title = kept;
+    return tags;
+}
+
+std::vector<std::string> allTags(const GameState& g) {
+    std::set<std::string> s;
+    for (const auto& t : g.tasks) for (const auto& x : t.tags) s.insert(x);
+    for (const auto& b : g.planner.blocks) for (const auto& x : b.tags) s.insert(x);
+    return {s.begin(), s.end()};
+}
+
+int plannerAddItem(GameState& g, int blockId, const std::string& rawTitle, Effort effort, tu::Time now) {
     Block* b = findBlock(g, blockId);
+    std::string title = rawTitle;
+    const std::vector<std::string> tags = extractTags(title);
     if (!b || title.empty()) return -1;
     Task t;
     t.title = title;
+    t.tags = tags;
     t.effort = effort;
     t.rec.type = RecType::Once;
     t.category = std::string(blockKindName(b->kind)) + ": " + b->title;

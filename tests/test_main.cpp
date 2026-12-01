@@ -12,6 +12,7 @@
 #include "describe.hpp"
 #include "game.hpp"
 #include "sprite.hpp"
+#include "textedit.hpp"
 #include "timeutil.hpp"
 
 using namespace gf;
@@ -664,6 +665,97 @@ static void testPlanner() {
     std::filesystem::remove_all(std::filesystem::path(path2).parent_path());
 }
 
+static void testTextEditAndTags() {
+    // Text editing: caret, selection, word moves, undo, UTF-8 safety.
+    std::string s = "hello world";
+    TextEdit e;
+    e.reset(s);
+    CHECK(e.caret == s.size() && !e.hasSelection());
+    e.selectAll(s);
+    CHECK(e.hasSelection() && e.selected(s) == "hello world");
+    e.insert(s, "x", 80);                       // typing replaces the selection
+    CHECK(s == "x" && e.caret == 1 && !e.hasSelection());
+    CHECK(e.undoStep(s) && s == "hello world");
+    e.selectAll(s);
+    CHECK(e.cut(s) == "hello world" && s.empty());
+    CHECK(e.undoStep(s) && s == "hello world");
+    s = "one two  three";
+    e.reset(s);
+    e.left(s, false, true);                     // Ctrl+Left: start of "three"
+    CHECK(e.caret == 9);
+    e.left(s, false, true);
+    CHECK(e.caret == 4);
+    e.right(s, true, true);                     // Shift+Ctrl+Right selects "two"
+    CHECK(e.selected(s) == "two");
+    e.backspace(s, false);                      // deletes the selection
+    CHECK(s == "one   three" && e.caret == 4);
+    e.home(false);
+    e.del(s, true);                             // Ctrl+Delete removes "one"
+    CHECK(s == "   three");
+    e.end(s, true);
+    CHECK(e.selected(s) == s);
+    e.home(false);
+    e.right(s, true, false);
+    e.left(s, false, false);                    // plain Left collapses to the start of the selection
+    CHECK(!e.hasSelection() && e.caret == 0);
+    // Max length and UTF-8: never split a character.
+    std::string u = "caf\xC3\xA9";
+    TextEdit f;
+    f.reset(u);
+    f.backspace(u, false);
+    CHECK(u == "caf");
+    f.insert(u, "\xC3\xA9\xC3\xA9", 5);       // only one two-byte character fits
+    CHECK(u == "caf\xC3\xA9");
+    f.left(u, false, false);
+    CHECK(f.caret == 3);
+    f.selectWordAt(u, 1);
+    CHECK(f.selected(u) == u);
+    std::string stale = "abc";
+    TextEdit g2;
+    g2.caret = 99; g2.anchor = 50;
+    g2.clamp(stale);
+    CHECK(g2.caret == 3 && g2.anchor == 3);
+
+    // Tags: normalised, unique, limited, extracted from titles.
+    CHECK(normalizeTag("  #Urgent!  ") == "urgent!" && normalizeTag("#") == "" && normalizeTag("a b") == "a");
+    std::vector<std::string> tags;
+    CHECK(addTag(tags, "#School") && !addTag(tags, "school") && !addTag(tags, "") && tags.size() == 1);
+    for (int i = 0; i < 12; ++i) addTag(tags, "t" + std::to_string(i));
+    CHECK(tags.size() == 8);
+    removeTag(tags, "school");
+    CHECK(tags.size() == 7);
+    std::string title = "Buy milk #errands and #Home  eggs #errands";
+    const auto got = extractTags(title);
+    CHECK(title == "Buy milk and eggs" && got.size() == 2 && got[0] == "errands" && got[1] == "home");
+    std::string plain = "no tags here # alone";
+    CHECK(extractTags(plain).empty() && plain == "no tags here # alone");
+
+    // Tags and custom colours on blocks and tasks survive saving; old saves without them still load.
+    GameState g = fresh(39000);
+    const int blk = plannerAddBlock(g, BlockKind::Project, 1, 2);
+    findBlock(g, blk)->rgb = 0x3366CC;
+    addTag(findBlock(g, blk)->tags, "school");
+    const int item = plannerAddItem(g, blk, "Read chapter 4 #study #Exam", Effort::M, T(39000));
+    CHECK(item > 0 && findTask(g, item)->title == "Read chapter 4" && findTask(g, item)->tags.size() == 2);
+    CHECK(plannerAddItem(g, blk, "#onlytag", Effort::S, T(39000)) < 0);   // nothing left for a title
+    const auto all = allTags(g);
+    CHECK(all.size() == 3 && all[0] == "exam" && all[1] == "school" && all[2] == "study");
+    const std::string path = (std::filesystem::temp_directory_path() / "gf_test_save5" / "save.json").string();
+    CHECK(saveToFile(g, path));
+    GameState h;
+    CHECK(loadFromFile(path, h));
+    CHECK(findBlock(h, blk)->rgb == 0x3366CC && findBlock(h, blk)->tags.size() == 1 && findTask(h, item)->tags.size() == 2);
+    // An old save (no "tags", no "rgb") loads with sensible defaults.
+    json::Value v = toJson(g);
+    for (auto& b : v["planner"]["blocks"].a) { b.o.erase("rgb"); b.o.erase("tags"); }
+    for (auto& tk : v["tasks"].a) tk.o.erase("tags");
+    GameState old;
+    CHECK(fromJson(v, old));
+    CHECK(findBlock(old, blk)->rgb == -1 && findBlock(old, blk)->tags.empty() && findTask(old, item)->tags.empty());
+    CHECK(old.planner.blocks.size() == g.planner.blocks.size() && findTask(old, item)->title == "Read chapter 4");
+    std::filesystem::remove_all(std::filesystem::path(path).parent_path());
+}
+
 static void testRosterVariety() {
     std::map<std::string, int> use;
     std::vector<std::vector<std::string>> sigs(allSpecies().size());
@@ -738,7 +830,7 @@ int main() {
         {"data", testData}, {"time", testTime}, {"recurrence", testRecurrence}, {"rewards", testRewards},
         {"streaks+sleepy", testStreaksAndSleepy}, {"late", testLate}, {"reminders", testReminders},
         {"eggs+evolution", testEggsAndEvolution}, {"shop+party", testShopAndParty}, {"save/load", testSaveLoad},
-        {"battle basics", testBattleBasics}, {"abilities", testAbilities}, {"dungeons+items", testDungeonsAndItems}, {"planner", testPlanner}, {"switch+catch", testSwitchAndCatch}, {"battle flow", testBattleFlow},
+        {"battle basics", testBattleBasics}, {"abilities", testAbilities}, {"dungeons+items", testDungeonsAndItems}, {"planner", testPlanner}, {"text edit + tags", testTextEditAndTags}, {"switch+catch", testSwitchAndCatch}, {"battle flow", testBattleFlow},
         {"areas+events", testAreasAndEvents}, {"roster variety", testRosterVariety}, {"sprites", testSprites}, {"simulation", testSimulation},
     };
     for (auto& t : tests) {

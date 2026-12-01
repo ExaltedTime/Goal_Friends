@@ -15,6 +15,7 @@ add_library(gf_core STATIC
     src/core/ability.cpp
     src/core/items.cpp
     src/core/planner.cpp
+    src/core/textedit.cpp
     src/core/sprite.cpp)
 target_include_directories(gf_core PUBLIC src/core)
 if(MSVC)

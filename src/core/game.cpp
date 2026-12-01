@@ -744,7 +744,8 @@ json::Value toJson(const GameState& g) {
         Value blocks = Value::array();
         for (const auto& b : g.planner.blocks) {
             Value v = Value::object();
-            v["id"] = b.id; v["kind"] = static_cast<int>(b.kind); v["title"] = b.title; v["color"] = b.color;
+            v["id"] = b.id; v["kind"] = static_cast<int>(b.kind); v["title"] = b.title; v["color"] = b.color; v["rgb"] = b.rgb;
+            { Value tg = Value::array(); for (const auto& x : b.tags) tg.push(x); v["tags"] = tg; }
             v["x"] = static_cast<double>(b.x); v["y"] = static_cast<double>(b.y); v["w"] = static_cast<double>(b.w); v["parent"] = b.parent;
             Value items = Value::array();
             for (int t : b.items) items.push(t);
@@ -779,6 +780,7 @@ json::Value toJson(const GameState& g) {
         v["title"] = t.title;
         v["effort"] = static_cast<int>(t.effort);
         v["category"] = t.category;
+        { Value tg = Value::array(); for (const auto& x : t.tags) tg.push(x); v["tags"] = tg; }
         v["assignedTo"] = t.assignedTo;
         v["targetMinute"] = t.targetMinute;
         v["window"] = static_cast<int>(t.window);
@@ -871,6 +873,9 @@ bool fromJson(const json::Value& o, GameState& g) {
             b.kind = static_cast<BlockKind>(std::clamp(v.at("kind").asInt(), 0, 2));
             b.title = v.at("title").asStr();
             b.color = std::clamp(v.at("color").asInt(), 0, kBlockColors - 1);
+            b.rgb = v.at("rgb").asInt(-1);
+            if (b.rgb < 0 || b.rgb > 0xFFFFFF) b.rgb = -1;
+            for (const auto& x : v.at("tags").arr()) addTag(b.tags, x.asStr());
             b.x = static_cast<float>(v.at("x").asNum());
             b.y = static_cast<float>(v.at("y").asNum());
             b.w = std::clamp(static_cast<float>(v.at("w").asNum(260)), 180.f, 900.f);
@@ -915,6 +920,7 @@ bool fromJson(const json::Value& o, GameState& g) {
         t.title = v.at("title").asStr();
         t.effort = static_cast<Effort>(std::clamp(v.at("effort").asInt(1), 0, 3));
         t.category = v.at("category").asStr();
+        for (const auto& x : v.at("tags").arr()) addTag(t.tags, x.asStr());
         t.assignedTo = v.at("assignedTo").asInt(-1);
         t.targetMinute = v.at("targetMinute").asInt(-1);
         t.window = static_cast<Window>(std::clamp(v.at("window").asInt(0), 0, 3));

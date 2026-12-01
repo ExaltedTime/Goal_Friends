@@ -14,7 +14,9 @@ struct Block {
     int id = 0;
     BlockKind kind = BlockKind::Project;
     std::string title;
-    int color = 0;        // index into the UI palette, 0 .. kBlockColors-1
+    int color = 0;        // index into the UI palette, 0 .. kBlockColors-1 (used when rgb < 0)
+    int rgb = -1;         // a colour of your own as 0xRRGGBB, or -1 to use the palette entry
+    std::vector<std::string> tags;   // free-form labels, lowercase, no duplicates
     float x = 0, y = 0;   // top-left: world coordinates for a top-level block, else relative to the parent's block area
     float w = 260;        // width; the height always fits the content
     int parent = -1;      // id of the block this one is nested in, or -1

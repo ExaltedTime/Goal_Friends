@@ -158,13 +158,7 @@ void renderFrame(App& a) {
     const int pw = a.work.right - a.work.left;
     const float logicalW = static_cast<float>(pw) / a.scale;
     const float maxH = static_cast<float>(a.work.bottom - a.work.top) / a.scale;
-    auto clearInput = [&a] {
-        a.in.pressed = false;
-        a.in.wheel = 0;
-        a.in.typed.clear();
-        a.in.paste.clear();
-        a.in.backspace = a.in.enter = a.in.escape = false;
-    };
+    auto clearInput = [&a] { a.in.endFrame(); };
 
     LARGE_INTEGER q0, q1, q2, qf;
     QueryPerformanceFrequency(&qf);
@@ -335,6 +329,24 @@ void registerHotkey(App& a) {
     }
 }
 
+// Editing keys shared by the strip window and the planner window.
+void noteModifiers(ui::Input& in) {
+    in.ctrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
+    in.shift = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
+}
+bool editKeyDown(ui::Input& in, WPARAM vk) {
+    noteModifiers(in);
+    switch (vk) {
+        case VK_LEFT: in.left = true; return true;
+        case VK_RIGHT: in.right = true; return true;
+        case VK_HOME: in.home = true; return true;
+        case VK_END: in.endKey = true; return true;
+        case VK_DELETE: in.del = true; return true;
+        default: return false;
+    }
+}
+// Characters from WM_CHAR: Ctrl+letter arrives as a control code (1 = Ctrl+A, 3 = C, 22 = V, 24 = X, 26 = Z).
+void editChar(HWND owner, ui::Input& in, wchar_t c);
 void pasteInto(HWND owner, ui::Input& in) {
     if (!OpenClipboard(owner)) return;
     if (HANDLE h = GetClipboardData(CF_UNICODETEXT)) {
@@ -348,7 +360,19 @@ void pasteInto(HWND owner, ui::Input& in) {
     }
     CloseClipboard();
 }
-void pasteClipboard(App& a) { pasteInto(a.hwnd, a.in); }
+void editChar(HWND owner, ui::Input& in, wchar_t c) {
+    noteModifiers(in);
+    if (c == 8) in.backspace = true;
+    else if (c == 127) { in.backspace = true; in.ctrl = true; }   // Ctrl+Backspace
+    else if (c == 13) in.enter = true;
+    else if (c == 27) in.escape = true;
+    else if (c == 1) in.selectAll = true;
+    else if (c == 3) in.copy = true;
+    else if (c == 24) in.cut = true;
+    else if (c == 26) in.undo = true;
+    else if (c == 22) pasteInto(owner, in);
+    else if (c >= 32) in.typed += c;
+}
 
 // ---------------------------------------------------------------------------
 // The planner window
@@ -371,11 +395,7 @@ void renderPlanner(App& a) {
     HDC dc = GetDC(a.plHwnd);
     BitBlt(dc, 0, 0, pw, ph, a.plGx.dc(), 0, 0, SRCCOPY);
     ReleaseDC(a.plHwnd, dc);
-    a.plIn.pressed = false;
-    a.plIn.wheel = 0;
-    a.plIn.typed.clear();
-    a.plIn.paste.clear();
-    a.plIn.backspace = a.plIn.enter = a.plIn.escape = false;
+    a.plIn.endFrame();
     a.plDirty = false;
     a.plLastRender = nowMs;
     if (a.ui->takeDirty()) a.needSave = true;
@@ -425,16 +445,13 @@ LRESULT CALLBACK plannerProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             a->plDirty = true;
             renderPlanner(*a);
             return 0;
-        case WM_CHAR: {
-            const wchar_t c = static_cast<wchar_t>(wp);
-            if (c == 8) a->plIn.backspace = true;
-            else if (c == 13) a->plIn.enter = true;
-            else if (c == 27) a->plIn.escape = true;
-            else if (c == 22) pasteInto(hwnd, a->plIn);
-            else if (c >= 32) a->plIn.typed += c;
+        case WM_KEYDOWN:
+            if (editKeyDown(a->plIn, wp)) { renderPlanner(*a); return 0; }
+            break;
+        case WM_CHAR:
+            editChar(hwnd, a->plIn, static_cast<wchar_t>(wp));
             renderPlanner(*a);
             return 0;
-        }
         case WM_TIMER:
             if (wp == TIMER_PLANNER && (a->plDirty || GetTickCount64() - a->plLastRender >= 500)) renderPlanner(*a);
             return 0;
@@ -536,14 +553,13 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             return 0;
         case WM_MOUSEACTIVATE:
             return a->panelWasOpen ? MA_ACTIVATE : MA_NOACTIVATE;
+        case WM_KEYDOWN:
+            if (!a->visible) break;
+            if (editKeyDown(a->in, wp)) { a->lastActivity = GetTickCount64(); renderFrame(*a); return 0; }
+            break;
         case WM_CHAR: {
             if (!a->visible) return 0;
-            const wchar_t c = static_cast<wchar_t>(wp);
-            if (c == 8) a->in.backspace = true;
-            else if (c == 13) a->in.enter = true;
-            else if (c == 27) a->in.escape = true;
-            else if (c == 22) pasteClipboard(*a);
-            else if (c >= 32) a->in.typed += c;
+            editChar(hwnd, a->in, static_cast<wchar_t>(wp));
             a->lastActivity = GetTickCount64();
             renderFrame(*a);
             return 0;

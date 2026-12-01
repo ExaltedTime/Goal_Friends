@@ -7,6 +7,7 @@
 
 #include "game.hpp"
 #include "gfx.hpp"
+#include "textedit.hpp"
 
 namespace ui {
 
@@ -17,6 +18,15 @@ struct Input {
     std::wstring typed;
     std::wstring paste;
     bool backspace = false, enter = false, escape = false;
+    // editing keys (one frame each) and the modifiers held when they were pressed
+    bool left = false, right = false, home = false, endKey = false, del = false;
+    bool selectAll = false, copy = false, cut = false, undo = false;
+    bool ctrl = false, shift = false;
+    // Clears everything that happens once per frame; the mouse position and button state stay.
+    void endFrame() {
+        pressed = false; wheel = 0; typed.clear(); paste.clear();
+        backspace = enter = escape = left = right = home = endKey = del = selectAll = copy = cut = undo = false;
+    }
 };
 
 enum class Tab { None, Start, Tasks, Friends, Dex, Shop, Battle, Guide };
@@ -102,6 +112,10 @@ private:
     struct PlSize { float w, h; };
     struct PlRect { float x, y, w, h, zoneY; };
     PlSize plSize(int id);
+    float plChip(const std::string& tag, float x, float y, bool active, bool* clicked, bool withX = false);
+    void plColorPopup(const Rect& canvas);
+    void plTagPopup(const Rect& canvas);
+    bool plSubtreeMatches(int id) const;
     void plPlace(int id, float ax, float ay);
     void plDraw(int id, const Rect& canvas);
     void drawGround(float gy, float gh);
@@ -177,9 +191,26 @@ private:
     int battleTab_ = 0;  // 0 = areas, 1 = dungeons
     gf::DungeonRun dungeon_;
     std::unique_ptr<gf::Battle> dungeonNext_;
+    // text boxes: caret, selection and undo of whichever field has the focus
+    gf::TextEdit tf_;
+    int tfId_ = -1;
+    float tfScroll_ = 0;
+    bool tfDrag_ = false;
+    long long lastClickMs_ = 0;
+    int lastClickId_ = -1;
+    float lastClickX_ = 0;
     bool itemPicker_ = false;
     // planner
     bool plannerWanted_ = false;
+    int plColorFor_ = -1, plBarDrag_ = 0;                 // colour popup: block id (or -1) and which bar is being dragged
+    float plHue_ = 0, plSat_ = 0.7f, plVal_ = 0.9f;
+    std::string plHex_;
+    int plTagBlock_ = -1, plTagItem_ = -1;               // tag popup target: a block, or a task (item) inside it
+    std::string plTagBuf_, plTagFilter_;
+    int plAddOpen_ = -1;                                 // block whose add-item box is open
+    Rect plPop_{0, 0, 0, 0};                             // the open popup's rectangle, to tell clicks inside from outside
+    float plPopX_ = 0, plPopY_ = 0;                      // where the open popup is anchored (follows its block)
+    std::string taskTagFilter_;                          // Tasks tab: show only tasks with this tag
     long long toastMs_ = 0;
     float plPanX_ = 0, plPanY_ = 0, plPrevX_ = 0, plPrevY_ = 0;
     bool plPanning_ = false, plLink_ = false, plMoved_ = false, plOnTitle_ = false;

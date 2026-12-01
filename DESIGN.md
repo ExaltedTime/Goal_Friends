@@ -435,3 +435,19 @@ What mattered:
 
 - The Planner no longer has a bottom-bar icon or a panel tab; it opens from the Tasks tab into its own window (see section 22).
   The bottom bar is back to six icons.
+
+## 24. Colours, tags, + button and real text editing (v1.9)
+
+- **Block colours are yours to set.** The dot on a block header opens a popup: 16 swatches, hue / saturation / brightness bars and an
+  exact `#RRGGBB` field, plus Default. Stored as `rgb` on the block (`-1` = the old palette index, so existing blocks look the same).
+  Header text turns dark on light colours.
+- **Tags** (no categories, no templates, by decision): free-form labels on blocks and on tasks, lowercase, up to 8 each. Write `#word`
+  in an item name or in the Tasks tab's new-task box, or use the `#` buttons (a popup with the current tags, an entry box and
+  suggestions from tags already in use). They show as small coloured chips (colour derived from the name). Clicking a chip or one in
+  the planner's Filter row fades every block and item without that tag; the Tasks tab has a Tag button that steps through the tags.
+- **Add item** is now a small `+` at the bottom of a block that turns into a text box; Enter adds and keeps the box open.
+- **Text editing** (`textedit.hpp`, tested): every text box has a caret and selection, Ctrl+A/C/X/V/Z, arrows, Home/End/Delete,
+  Ctrl+arrows by word, Shift-select, double-click word, mouse drag selection. Key events come from `WM_KEYDOWN` / control codes in
+  `WM_CHAR` in both windows.
+- **Compatibility:** all new fields (`tags` on tasks and blocks, `rgb` on blocks) are optional in `save.json`; a test removes them from
+  a saved file and checks that it still loads unchanged.

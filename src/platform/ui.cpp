@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstring>
 
 using gfx::rgba;
 using gfx::TF_BOLD;
@@ -44,13 +45,6 @@ std::string narrow(const std::wstring& w) {
     std::string s(static_cast<size_t>(n), '\0');
     WideCharToMultiByte(CP_UTF8, 0, w.data(), static_cast<int>(w.size()), s.data(), n, nullptr, nullptr);
     return s;
-}
-
-void popUtf8(std::string& s) {
-    if (s.empty()) return;
-    size_t i = s.size() - 1;
-    while (i > 0 && (static_cast<unsigned char>(s[i]) & 0xC0) == 0x80) --i;
-    s.erase(i);
 }
 
 std::string two(int v) { char b[8]; std::snprintf(b, sizeof b, "%02d", v); return b; }
@@ -133,30 +127,108 @@ bool Ui::button(float x, float y, float w, float h, const std::string& label, gf
     return false;
 }
 
+namespace {
+void setClipboardText(const std::string& s) {
+    const std::wstring w = gfx::widen(s);
+    if (!OpenClipboard(nullptr)) return;
+    EmptyClipboard();
+    if (HGLOBAL mem = GlobalAlloc(GMEM_MOVEABLE, (w.size() + 1) * sizeof(wchar_t))) {
+        if (void* p = GlobalLock(mem)) {
+            std::memcpy(p, w.c_str(), (w.size() + 1) * sizeof(wchar_t));
+            GlobalUnlock(mem);
+            if (!SetClipboardData(CF_UNICODETEXT, mem)) GlobalFree(mem);
+        } else {
+            GlobalFree(mem);
+        }
+    }
+    CloseClipboard();
+}
+}  // namespace
+
+// A single-line text box with a real caret: click or drag to place it and select, double-click for a word, arrows, Home/End,
+// Delete, Ctrl+arrows by word, Shift to extend the selection, Ctrl+A/C/X/V/Z, and typing replaces the selection.
 bool Ui::textField(int id, float x, float y, float w, float h, std::string& s, const std::string& placeholder) {
     bool focused = focusField_ == id;
+    const float tx = x + 10, tw = std::max(10.f, w - 20);
+    auto caretFromX = [&](float px) -> size_t {   // nearest character boundary to a pixel position inside the text
+        float prev = 0;
+        size_t pos = 0;
+        while (pos < s.size()) {
+            const size_t nx = gf::utf8Next(s, pos);
+            const float cur = gx_->textWidth(s.substr(0, nx), 13, false);
+            if (px < (prev + cur) / 2) return pos;
+            prev = cur;
+            pos = nx;
+        }
+        return s.size();
+    };
+    if (focused && tfId_ != id) { tf_.reset(s); tfId_ = id; tfScroll_ = 0; tfDrag_ = false; }
     if (!blocked_ && hover(x, y, w, h) && in_->pressed && !consumed_) {
+        const bool was = focused;
         focusField_ = id;
         focused = true;
         consumed_ = true;
         fieldClicked_ = true;
+        if (tfId_ != id) { tf_.reset(s); tfId_ = id; tfScroll_ = 0; }
+        const size_t pos = caretFromX(in_->mx - tx + tfScroll_);
+        if (was && lastClickId_ == id && nowMs_ - lastClickMs_ < 450 && std::fabs(in_->mx - lastClickX_) < 6) {
+            tf_.selectWordAt(s, pos);
+            tfDrag_ = false;
+        } else {
+            tf_.setCaret(pos, in_->shift);
+            tfDrag_ = true;
+        }
+        lastClickMs_ = nowMs_;
+        lastClickId_ = id;
+        lastClickX_ = in_->mx;
+    }
+    if (focused && tfDrag_) {
+        if (in_->down) tf_.setCaret(caretFromX(in_->mx - tx + tfScroll_), true);
+        else tfDrag_ = false;
+    }
+    bool submitted = false;
+    if (focused) {
+        tf_.clamp(s);
+        const size_t kMax = 100;
+        std::string add = narrow(in_->typed) + narrow(in_->paste);
+        if (!add.empty()) {
+            std::string clean;
+            for (char c : add) if (static_cast<unsigned char>(c) >= 32 || c < 0) clean += c;
+            tf_.insert(s, clean, kMax);
+        }
+        if (in_->backspace) tf_.backspace(s, in_->ctrl);
+        if (in_->del) tf_.del(s, in_->ctrl);
+        if (in_->left) tf_.left(s, in_->shift, in_->ctrl);
+        if (in_->right) tf_.right(s, in_->shift, in_->ctrl);
+        if (in_->home) tf_.home(in_->shift);
+        if (in_->endKey) tf_.end(s, in_->shift);
+        if (in_->selectAll) tf_.selectAll(s);
+        if (in_->copy && tf_.hasSelection()) setClipboardText(tf_.selected(s));
+        if (in_->cut && tf_.hasSelection()) setClipboardText(tf_.cut(s));
+        if (in_->undo) tf_.undoStep(s);
+        tf_.clamp(s);
+        if (in_->enter) submitted = true;
     }
     gx_->fillRect(x, y, w, h, rgba(14, 17, 26), 6);
     gx_->strokeRect(x, y, w, h, focused ? kAccent : rgba(70, 80, 110), 1.5f, 6);
-    bool submitted = false;
-    if (focused) {
-        for (wchar_t c : in_->typed)
-            if (c >= 32 && s.size() < 80) s += narrow(std::wstring(1, c));
-        for (wchar_t c : in_->paste)
-            if (c >= 32 && s.size() < 80) s += narrow(std::wstring(1, c));
-        if (in_->backspace) popUtf8(s);
-        if (in_->enter) submitted = true;
-    }
-    if (s.empty() && !focused) gx_->text(placeholder, x + 10, y, w - 20, h, 13, kDim, TF_VCENTER);
-    else {
-        std::string shown = s;
-        if (focused && (nowMs_ / 500) % 2 == 0) shown += "|";
-        gx_->text(shown, x + 10, y, w - 20, h, 13, kText, TF_VCENTER);
+    if (s.empty() && !focused) {
+        gx_->text(placeholder, tx, y, tw, h, 13, kDim, TF_VCENTER);
+    } else {
+        float caretX = 0;
+        if (focused) {
+            caretX = gx_->textWidth(s.substr(0, tf_.caret), 13, false);
+            if (caretX - tfScroll_ > tw) tfScroll_ = caretX - tw;
+            if (caretX - tfScroll_ < 0) tfScroll_ = caretX;
+            if (gx_->textWidth(s, 13, false) <= tw) tfScroll_ = 0;
+        }
+        gx_->pushClip(x + 4, y + 1, w - 8, h - 2);
+        if (focused && tf_.hasSelection()) {
+            const float a = gx_->textWidth(s.substr(0, tf_.selStart()), 13, false), b = gx_->textWidth(s.substr(0, tf_.selEnd()), 13, false);
+            gx_->fillRect(tx + a - tfScroll_, y + 4, std::max(2.f, b - a), h - 8, rgba(70, 120, 210, 170), 3);
+        }
+        gx_->text(s, tx - tfScroll_, y, gx_->textWidth(s, 13, false) + 24, h, 13, kText, TF_VCENTER);
+        if (focused && (nowMs_ / 500) % 2 == 0) gx_->fillRect(tx + caretX - tfScroll_, y + 6, 1.5f, h - 12, kText);
+        gx_->popClip();
     }
     return submitted;
 }
@@ -672,9 +744,11 @@ void Ui::completeNow(int taskId) {
 void Ui::submitTaskForm() {
     std::string title = formTitle_;
     while (!title.empty() && title.back() == ' ') title.pop_back();
+    const std::vector<std::string> tags = gf::extractTags(title);   // "#word" in the name becomes a tag
     if (title.empty()) { toast("Give the task a name first."); return; }
     gf::Task t;
     t.title = title;
+    t.tags = tags;
     t.effort = static_cast<gf::Effort>(formEffort_);
     t.remind = formRemind_;
     switch (formRepeat_) {
@@ -704,7 +778,23 @@ void Ui::drawTasks(const Rect& b) {
     // Sub-tabs
     if (button(b.x, b.y, 96, 28, "Today", taskView_ == 0 ? kBlue : kBtn)) taskView_ = 0;
     if (button(b.x + 102, b.y, 110, 28, "All tasks", taskView_ == 1 ? kBlue : kBtn)) taskView_ = 1;
-    if (button(b.x + 226, b.y, 150, 28, "Open planner", rgba(130, 90, 200), true, 13)) plannerWanted_ = true;   // opens its own window (see main.cpp)
+    if (button(b.x + 226, b.y, 130, 28, "Open planner", rgba(130, 90, 200), true, 13)) plannerWanted_ = true;   // opens its own window (see main.cpp)
+    {   // tag filter: each click moves on to the next tag in use, then back to "all"
+        const std::vector<std::string> all = gf::allTags(g_);
+        if (!taskTagFilter_.empty() && std::find(all.begin(), all.end(), taskTagFilter_) == all.end()) taskTagFilter_.clear();
+        if (!all.empty() || !taskTagFilter_.empty()) {
+            const std::string label = taskTagFilter_.empty() ? "Tag: all" : "Tag: #" + taskTagFilter_;
+            if (button(b.x + 362, b.y, std::min(180.f, std::max(100.f, lw - 362)), 28, label, taskTagFilter_.empty() ? kBtn : rgba(70, 130, 110), true, 12)) {
+                if (taskTagFilter_.empty()) taskTagFilter_ = all.front();
+                else {
+                    const auto it = std::find(all.begin(), all.end(), taskTagFilter_);
+                    taskTagFilter_ = (it == all.end() || it + 1 == all.end()) ? std::string() : *(it + 1);
+                }
+            }
+        }
+    }
+    auto tagOk = [&](const gf::Task& t) { return taskTagFilter_.empty() || std::find(t.tags.begin(), t.tags.end(), taskTagFilter_) != t.tags.end(); };
+    auto tagText = [&](const gf::Task& t) { std::string s; for (const auto& x : t.tags) s += " #" + x; return s; };
     const float ly = b.y + 36, lh = b.h - 36;
 
     gx_->pushClip(b.x, ly, lw, lh);
@@ -723,9 +813,11 @@ void Ui::drawTasks(const Rect& b) {
             return a.win.start < c.win.start;
         });
         if (occ.empty()) gx_->text("Nothing due today. Add a task on the right!", b.x, y + 10, lw, 24, 13, kDim);
+        int shown = 0;
         for (const auto& o : occ) {
             const gf::Task* t = gf::findTask(g_, o.taskId);
-            if (!t) continue;
+            if (!t || !tagOk(*t)) continue;
+            ++shown;
             const bool visible = y + rowH > ly && y < ly + lh;
             if (visible) {
                 gfx::Color bg = o.done ? rgba(28, 44, 36) : o.missed ? rgba(56, 30, 34) : kCard;
@@ -734,6 +826,7 @@ void Ui::drawTasks(const Rect& b) {
                 std::string detail = std::string(gf::effortName(t->effort)) + " · " + scheduleText(*t) + " · " + timeText(*t);
                 if (t->rec.type != gf::RecType::Once && t->streak > 0) detail += " · streak " + std::to_string(t->streak);
                 if (o.overdue) detail += " · overdue";
+                detail += tagText(*t);
                 gx_->text(detail, b.x + 12, y + 24, lw - 200, 18, 11, kDim);
                 const float rx = b.x + lw - 12;
                 if (o.done) {
@@ -757,16 +850,19 @@ void Ui::drawTasks(const Rect& b) {
             }
             y += rowH;
         }
-        contentH = static_cast<float>(occ.size()) * rowH;
+        contentH = static_cast<float>(shown) * rowH;
     } else {
         if (g_.tasks.empty()) gx_->text("No tasks yet.", b.x, y + 10, lw, 24, 13, kDim);
         int removeId = -1;
+        int shown = 0;
         for (auto& t : g_.tasks) {
+            if (!tagOk(t)) continue;
+            ++shown;
             const bool visible = y + rowH > ly && y < ly + lh;
             if (visible) {
                 card(b.x, y, lw, rowH - 4, t.paused ? rgba(34, 34, 40) : kCard);
                 gx_->text(t.title, b.x + 12, y + 4, lw - 190, 22, 14, t.paused ? kDim : kText, TF_BOLD);
-                std::string detail = std::string(gf::effortName(t.effort)) + " · " + scheduleText(t) + " · " + timeText(t) + (t.rec.type != gf::RecType::Once ? " · streak " + std::to_string(t.streak) : "");
+                std::string detail = std::string(gf::effortName(t.effort)) + " · " + scheduleText(t) + " · " + timeText(t) + (t.rec.type != gf::RecType::Once ? " · streak " + std::to_string(t.streak) : "") + tagText(t);
                 gx_->text(detail, b.x + 12, y + 24, lw - 190, 18, 11, kDim);
                 const float rx = b.x + lw - 12;
                 if (button(rx - 60, y + 7, 60, 28, "Delete", rgba(130, 50, 50), true, 12)) removeId = t.id;
@@ -774,7 +870,7 @@ void Ui::drawTasks(const Rect& b) {
             }
             y += rowH;
         }
-        contentH = static_cast<float>(g_.tasks.size()) * rowH;
+        contentH = static_cast<float>(shown) * rowH;
         if (removeId >= 0) { gf::removeTask(g_, removeId); dirty_ = true; }
     }
     taskContent_[taskView_] = contentH;
@@ -786,7 +882,7 @@ void Ui::drawTasks(const Rect& b) {
     float fy = b.y;
     gx_->text("New task", fx, fy, fw, 22, 16, kAccent, TF_BOLD);
     fy += 26;
-    if (textField(1, fx, fy, fw, 32, formTitle_, "What do you want to get done?")) submitTaskForm();
+    if (textField(1, fx, fy, fw, 32, formTitle_, "What do you want to get done?  (#tag adds a tag)")) submitTaskForm();
     fy += 42;
     gx_->text("Effort: S about 10 min, M 25 min, L 1 hour, XL 2 hours", fx, fy, fw, 18, 11, kDim);
     fy += 18;
@@ -1656,13 +1752,18 @@ const std::vector<GuideSection>& guideSections() {
             "The Planner is a canvas for organising your work. Open it from the Tasks tab with the Open planner button. It is a normal window of its own: it doesn't stay on top of other windows, it shows in the taskbar, and you can resize, move, minimise and close it whenever you like. Your changes are saved as you go.",
             "# Blocks",
             "- Add a Project, Place or Time block with the buttons on top. The type is just a label (click it to change it): use Place blocks for where you do things, Time blocks for a time of day, Project blocks for a goal.",
-            "- Click the round dot on a block's header to cycle through eight colours. Click a title to rename it.",
+            "- Click the round dot on a block's header to pick its colour: sixteen swatches, three sliders (hue, saturation, brightness) or an exact #RRGGBB value. Default goes back to the original colour. Click a title to rename it.",
             "- Drag a block by its header to move it, and drag its bottom-right corner to make it wider. Its height always fits what is inside.",
             "- Drop a block onto another block to put it inside (as deep as you like). Drag it out onto the canvas to take it out again.",
             "- Drag empty canvas to pan, or use the mouse wheel. Reset view brings the origin back.",
             "# Items are real tasks",
             "Type in the Add item row of a block and press Enter. That creates a real one-off task due today (size M; click the size badge to change it). Tick the box to complete it: it pays XP, Energy and Coins like any task and shows in the Tasks tab too.",
+            "- The small + at the bottom of a block opens a box for a new item. Press Enter to add it and keep typing for more.",
             "- The x on an item removes it, and deletes the task if you never finished it. Finished tasks stay in your history.",
+            "# Tags",
+            "Tags are short labels on blocks and items. Write #word in an item's name (or in the new-task box of the Tasks tab) to tag it, or use the # buttons to add, remove and pick tags. Tags show as small coloured chips. Click a chip, or one in the Filter row at the top of the planner, to fade everything without that tag; click it again to clear. In the Tasks tab the Tag button steps through your tags to filter the task lists.",
+            "# Editing text",
+            "Every text box supports Ctrl+A (select all), Ctrl+C, Ctrl+X, Ctrl+V and Ctrl+Z (undo), the arrow keys, Home, End and Delete, Ctrl+arrows to jump by word, Shift to select, double-click to select a word, and dragging with the mouse to select. Typing replaces the selection.",
             "- The x on a block removes the block and anything nested inside it, but never your tasks.",
             "# Arrows",
             "Press Draw arrow, then click one block and then another to join them with an arrow. Click an arrow to select it and use its x to delete it. Arrows are only for you: they don't change anything in the game."}});
