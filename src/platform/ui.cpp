@@ -1751,7 +1751,7 @@ const std::vector<GuideSection>& guideSections() {
             "# What it is",
             "The Planner is a canvas for organising your work. Open it from the Tasks tab with the Open planner button. It is a normal window of its own: it doesn't stay on top of other windows, it shows in the taskbar, and you can resize, move, minimise and close it whenever you like. Your changes are saved as you go.",
             "# Blocks",
-            "- Add a Project, Place or Time block with the buttons on top. The type is just a label (click it to change it): use Place blocks for where you do things, Time blocks for a time of day, Project blocks for a goal.",
+            "- Press New block to add a block. A block is just a titled box: use it for whatever you like (a project, a place, a time of day, a list).",
             "- Click the round dot on a block's header to pick its colour: sixteen swatches, three sliders (hue, saturation, brightness) or an exact #RRGGBB value. Default goes back to the original colour. Click a title to rename it.",
             "- Drag a block by its header to move it, and drag its bottom-right corner to make it wider. Its height always fits what is inside.",
             "- Drop a block onto another block to put it inside (as deep as you like). Drag it out onto the canvas to take it out again.",

@@ -195,8 +195,8 @@ void Ui::plDraw(int id, const Rect& canvas) {
         else { plColorFor_ = bid; plTagBlock_ = plTagItem_ = -1; rgbToHsv(cr, plHue_, plSat_, plVal_); plHex_ = hexOf(cr); }
     }
     if (plColorFor_ == bid) { plPopX_ = swx; plPopY_ = swy + sw + 8; }
-    const float xW = 24, chipW = 62, hashW = 24;
-    const float titleX = r.x + 32, titleW = r.w - 32 - chipW - xW - hashW - 18;
+    const float xW = 24, hashW = 24;
+    const float titleX = r.x + 32, titleW = r.w - 32 - xW - hashW - 18;
     if (plEdit_ == bid) {
         gf::Block* m = gf::findBlock(g_, bid);
         if (m && textField(1000 + bid, titleX - 2, r.y + 4, titleW + 2, 24, m->title, "Title")) { plEdit_ = -1; focusField_ = -1; dirty_ = true; }
@@ -205,15 +205,11 @@ void Ui::plDraw(int id, const Rect& canvas) {
         std::string shown = bp->title.empty() ? "Untitled" : bp->title;
         gx_->text(shown, titleX, r.y, titleW, kHdr, 13, onHdr, TF_VCENTER | TF_BOLD);
     }
-    if (!linkMode && button(r.x + r.w - chipW - xW - hashW - 14, r.y + 6, hashW, 20, "#", hdrBtn, true, 11)) {
+    if (!linkMode && button(r.x + r.w - xW - hashW - 14, r.y + 6, hashW, 20, "#", hdrBtn, true, 11)) {
         if (plTagBlock_ == bid && plTagItem_ < 0) plTagBlock_ = -1;
         else { plTagBlock_ = bid; plTagItem_ = -1; plColorFor_ = -1; plTagBuf_.clear(); focusField_ = 3100; fieldClicked_ = true; }
     }
-    if (plTagBlock_ == bid && plTagItem_ < 0) { plPopX_ = r.x + r.w - chipW - xW - hashW - 14; plPopY_ = r.y + kHdr + 4; }
-    if (!linkMode && button(r.x + r.w - chipW - xW - 10, r.y + 6, chipW, 20, gf::blockKindName(bp->kind), hdrBtn, true, 10)) {
-        if (gf::Block* m = gf::findBlock(g_, bid)) m->kind = static_cast<gf::BlockKind>((static_cast<int>(m->kind) + 1) % 3);
-        dirty_ = true;
-    }
+    if (plTagBlock_ == bid && plTagItem_ < 0) { plPopX_ = r.x + r.w - xW - hashW - 14; plPopY_ = r.y + kHdr + 4; }
     if (!linkMode && button(r.x + r.w - xW - 6, r.y + 6, xW, 20, "x", hdrBtn, true, 11)) {
         const bool hadKids = [&] { for (const auto& k : g_.planner.blocks) if (k.parent == bid) return true; return false; }();
         gf::plannerRemoveBlock(g_, bid);
@@ -518,12 +514,8 @@ void Ui::drawPlanner(const Rect& b) {
         fieldClicked_ = true;
         dirty_ = true;
     };
-    if (button(tx, ty, 104, 30, "+ Project", pal(0), true, 12)) addBlock(gf::BlockKind::Project);
-    tx += 110;
-    if (button(tx, ty, 90, 30, "+ Place", pal(1), true, 12)) addBlock(gf::BlockKind::Place);
-    tx += 96;
-    if (button(tx, ty, 90, 30, "+ Time", pal(2), true, 12)) addBlock(gf::BlockKind::Time);
-    tx += 106;
+    if (button(tx, ty, 120, 30, "+ New block", pal(0), true, 12)) addBlock(gf::BlockKind::Project);
+    tx += 126;
     if (button(tx, ty, 132, 30, plLink_ ? (plLinkFrom_ < 0 ? "Arrow: pick start" : "Arrow: pick end") : "Draw arrow", plLink_ ? kAccent : kBtn, true, 12)) {
         plLink_ = !plLink_;
         plLinkFrom_ = -1;
@@ -667,7 +659,7 @@ void Ui::drawPlanner(const Rect& b) {
     gx_->popClip();
 
     if (g_.planner.blocks.empty()) {
-        gx_->text("An empty canvas. Add a Project, Place or Time block above, then add items to it: every item is a real task that pays XP, Energy and Coins when you tick it.",
+        gx_->text("An empty canvas. Press New block above, then add items to it: every item is a real task that pays XP, Energy and Coins when you tick it.",
                   canvas.x + 60, canvas.y + canvas.h / 2 - 40, canvas.w - 120, 80, 14, kDim, TF_CENTER | gfx::TF_WRAP);
     }
 

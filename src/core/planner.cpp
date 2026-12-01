@@ -17,15 +17,14 @@ const Block* findBlock(const GameState& g, int id) {
     return nullptr;
 }
 
-static int defaultColor(BlockKind k) { return k == BlockKind::Project ? 0 : k == BlockKind::Place ? 1 : 2; }
 
 int plannerAddBlock(GameState& g, BlockKind kind, float x, float y, int parent) {
     if (parent >= 0 && !findBlock(g, parent)) parent = -1;
     Block b;
     b.id = g.planner.nextId++;
     b.kind = kind;
-    b.title = std::string("New ") + (kind == BlockKind::Project ? "project" : kind == BlockKind::Place ? "place" : "time slot");
-    b.color = defaultColor(kind);
+    b.title = "New block";
+    b.color = (b.id - 1) % kBlockColors;   // new blocks cycle through the palette so neighbours differ
     b.x = x;
     b.y = y;
     b.parent = parent;
@@ -139,7 +138,7 @@ int plannerAddItem(GameState& g, int blockId, const std::string& rawTitle, Effor
     t.tags = tags;
     t.effort = effort;
     t.rec.type = RecType::Once;
-    t.category = std::string(blockKindName(b->kind)) + ": " + b->title;
+    t.category = b->title;
     const int id = addTask(g, t, now);
     b = findBlock(g, blockId);
     b->items.push_back(id);

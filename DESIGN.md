@@ -451,3 +451,8 @@ What mattered:
   `WM_CHAR` in both windows.
 - **Compatibility:** all new fields (`tags` on tasks and blocks, `rgb` on blocks) are optional in `save.json`; a test removes them from
   a saved file and checks that it still loads unchanged.
+
+## 25. One kind of block (v1.10)
+
+- The Project / Place / Time types are gone from the UI: a single **+ New block** button, no type chip. Blocks start in rotating palette
+  colours. `kind` stays in the data model only so old saves load; it is ignored. Item categories now use just the block's title.

@@ -211,7 +211,7 @@ std::vector<std::string> allTags(const GameState& g);             // every tag i
 enum class ItemState { Open, Done, Gone };
 Block* findBlock(GameState& g, int id);
 const Block* findBlock(const GameState& g, int id);
-int plannerAddBlock(GameState& g, BlockKind kind, float x, float y, int parent = -1);
+int plannerAddBlock(GameState& g, BlockKind kind, float x, float y, int parent = -1);   // kind is kept only for old saves; the UI no longer shows it
 bool plannerRemoveBlock(GameState& g, int id);   // also removes nested blocks and their arrows; the tasks stay in the task list
 bool plannerIsDescendant(const GameState& g, int id, int ancestor);   // true when id is ancestor itself or inside it
 bool plannerSetParent(GameState& g, int id, int newParent, float x, float y);   // newParent -1 = top level; refuses cycles
