@@ -778,13 +778,14 @@ void Ui::drawTasks(const Rect& b) {
     // Sub-tabs
     if (button(b.x, b.y, 96, 28, "Today", taskView_ == 0 ? kBlue : kBtn)) taskView_ = 0;
     if (button(b.x + 102, b.y, 110, 28, "All tasks", taskView_ == 1 ? kBlue : kBtn)) taskView_ = 1;
-    if (button(b.x + 226, b.y, 130, 28, "Open planner", rgba(130, 90, 200), true, 13)) plannerWanted_ = true;   // opens its own window (see main.cpp)
+    if (button(b.x + 226, b.y, 112, 28, "Planner", rgba(130, 90, 200), true, 13)) { plannerWanted_ = true; advView_ = 0; }   // opens its own window (see main.cpp)
+    if (button(b.x + 344, b.y, 112, 28, "Overworld", rgba(60, 140, 110), true, 13)) { plannerWanted_ = true; advView_ = 1; }
     {   // tag filter: each click moves on to the next tag in use, then back to "all"
         const std::vector<std::string> all = gf::allTags(g_);
         if (!taskTagFilter_.empty() && std::find(all.begin(), all.end(), taskTagFilter_) == all.end()) taskTagFilter_.clear();
         if (!all.empty() || !taskTagFilter_.empty()) {
             const std::string label = taskTagFilter_.empty() ? "Tag: all" : "Tag: #" + taskTagFilter_;
-            if (button(b.x + 362, b.y, std::min(180.f, std::max(100.f, lw - 362)), 28, label, taskTagFilter_.empty() ? kBtn : rgba(70, 130, 110), true, 12)) {
+            if (button(b.x + 462, b.y, std::min(150.f, std::max(80.f, lw - 462)), 28, label, taskTagFilter_.empty() ? kBtn : rgba(70, 130, 110), true, 12)) {
                 if (taskTagFilter_.empty()) taskTagFilter_ = all.front();
                 else {
                     const auto it = std::find(all.begin(), all.end(), taskTagFilter_);
@@ -1156,6 +1157,8 @@ void Ui::beginBattle(gf::BattleMode m) {
     std::unique_ptr<gf::Battle> bt;
     if (!gf::startBattle(g_, m, g_.lastArea, now_, bt, why)) { toast(why); return; }
     dungeon_ = gf::DungeonRun{};
+    worldBattle_ = false;
+    worldFightEnt_ = -1;
     battle_ = std::move(bt);
     mode_ = m;
     initBattleUi();
@@ -1167,6 +1170,8 @@ void Ui::beginDungeon() {
     gf::DungeonRun run;
     if (!gf::startDungeon(g_, g_.lastDungeon, now_, run, bt, why)) { toast(why); return; }
     dungeon_ = std::move(run);
+    worldBattle_ = false;
+    worldFightEnt_ = -1;
     battle_ = std::move(bt);
     mode_ = gf::BattleMode::Duel;
     initBattleUi();
@@ -1229,6 +1234,20 @@ void Ui::battleAfterTurn() {
 }
 
 void Ui::battleFinish(bool ran) {
+    if (worldBattle_ && !dungeon_.active) {   // a fight started in the overworld: its own rules for rewards
+        resultLines_.clear();
+        if (worldFightEnt_ >= 0) {
+            const gf::Result r = gf::finishWorldEncounter(g_, *battle_, worldFightEnt_, now_);
+            if (ran) resultLines_.push_back("You got away safely.");
+            else if (battle_->winner == 0) resultLines_.push_back("You won the battle!");
+            for (const auto& m : r.messages) resultLines_.push_back(m);
+        } else {
+            resultLines_.push_back(ran ? "Practice ended." : battle_->winner == 0 ? "Practice complete. Nice work!" : "Practice over. No harm done.");
+        }
+        phase_ = Phase::Done;
+        dirty_ = true;
+        return;
+    }
     if (dungeon_.active) {
         std::unique_ptr<gf::Battle> next;
         const gf::Result r = gf::dungeonFloorOver(g_, dungeon_, *battle_, next);
@@ -1383,6 +1402,10 @@ void Ui::drawDungeonSelect(const Rect& b, float lw) {
 }
 
 void Ui::drawBattle(const Rect& b) {
+    if (battle_ && worldBattle_ && !inAdv_) {   // the fight is being shown in the adventure window
+        gx_->text("A battle is in progress in the Overworld window.", b.x, b.y + b.h / 2 - 20, b.w, 40, 15, kDim, TF_CENTER | TF_VCENTER);
+        return;
+    }
     battleBody_ = b;
     const gf::Area& ar = gf::area(std::clamp(g_.lastArea, 0, gf::kAreaCount - 1));
     auto tint = [](unsigned rgbv, int a) { return rgba(static_cast<int>((rgbv >> 16) & 255), static_cast<int>((rgbv >> 8) & 255), static_cast<int>(rgbv & 255), a); };
@@ -1747,6 +1770,22 @@ const std::vector<GuideSection>& guideSections() {
             }
             v.push_back({"Abilities", ab});
         }
+        v.push_back({"Overworld", {
+            "# What it is",
+            "The Overworld is a small explorable world in the second tab of the planner window: open it from the Tasks tab with the Overworld button. It has a town, two wild zones, dungeon entrances and quests. It never steals focus and nothing in it expires, so you can ignore it for days.",
+            "# Moving around",
+            "Walk with WASD or the arrow keys, or click a spot (or a person, building or creature) and your lead friend walks there. Press E or Space, or click, to use whatever you are facing. J opens the Journal. Walking into a wild creature, a gathering spot or a chest uses it.",
+            "# Home Town",
+            "- General store: buy Catch Charms, Eggs and basic held items, and sell the herbs, timber and ore you gather, or items you do not need. Selling always pays less than buying.",
+            "- Creature centre: arrange your team. Your friends are healed after every battle anyway.",
+            "- Training hall: free practice battles with no Energy and no rewards.",
+            "- Guild: the quest board.   Your home: your collection and stats.   Elder Moss: story quests.",
+            "# Wild zones",
+            "Whispering Woods (north) and Golden Plains (east) show wild friends you can fight, with no Energy cost. A win pays a few coins and the creature comes back about twenty minutes later. These fights do not count towards the battle wins that unlock dungeons, so Energy from real tasks stays the engine of progress. Herbs, timber and ore regrow after half an hour. Chests can be opened once.",
+            "# Dungeons",
+            "All six dungeons have an entrance out here. Walk up and press E: it shows the Energy cost and any requirement before you commit. They work exactly like the dungeons in the Battle tab.",
+            "# Quests",
+            "Accept quests at the Guild or from Elder Moss. They listen to what you do: tasks completed, battles won, friends befriended, dungeons cleared, things gathered and places discovered. Progress counts from the moment you accept (never retroactively), rewards can only be claimed once, and there is a hybrid quest that mixes real tasks with adventure, which is optional like the rest."}});
         v.push_back({"Planner", {
             "# What it is",
             "The Planner is a canvas for organising your work. Open it from the Tasks tab with the Open planner button. It is a normal window of its own: it doesn't stay on top of other windows, it shows in the taskbar, and you can resize, move, minimise and close it whenever you like. Your changes are saved as you go.",

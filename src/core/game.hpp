@@ -14,6 +14,8 @@
 #include "items.hpp"
 #include "json.hpp"
 #include "planner.hpp"
+#include "quests.hpp"
+#include "world.hpp"
 #include "timeutil.hpp"
 
 namespace gf {
@@ -90,6 +92,9 @@ struct GameState {
     int bossesWon = 0, battlesWon = 0, battlesPlayed = 0;
     int lastArea = 0;
     int lastDungeon = 0;
+    WorldState world;
+    std::vector<QuestState> quests;
+    std::array<int, kMaterialCount> materials{};   // gathered herbs, timber and ore
     Planner planner;
     int dungeonsCleared = 0;
     std::array<int, ItCount> bag{};  // owned, unequipped items by id
@@ -222,6 +227,40 @@ ItemState plannerItemState(const GameState& g, int taskId, int day);
 bool plannerAddLink(GameState& g, int from, int to);
 void plannerRemoveLink(GameState& g, int from, int to);
 void plannerPrune(GameState& g, int day);   // drops items whose task no longer exists
+
+// ---- Overworld ----
+std::vector<int> creaturePool(int level, bool rares, bool finalsOnly, int habitatMask);   // species a wild zone can show at a level
+bool worldWalkable(const GameState& g, int map, int x, int y, long long nowAbs);
+std::vector<std::pair<int, int>> worldPath(const GameState& g, int map, int sx, int sy, int tx, int ty, long long nowAbs);
+void worldPlace(GameState& g, int map, int x, int y, tu::Time now);   // moves you; a bad position falls back to the spawn point
+int worldMapOfEntity(int entId);
+int worldCreatureSpecies(const GameState& g, int entId);              // -1 if not a creature spawn point
+bool worldCreatureHere(const GameState& g, int entId, long long nowAbs);
+bool worldNodeReady(const GameState& g, int entId, long long nowAbs);
+Result worldGather(GameState& g, int entId, tu::Time now);
+Result worldOpenChest(GameState& g, int entId);
+// Wild encounters in the world cost no Energy and pay a few coins (no battle-win credit, so dungeons stay gated by real progress).
+bool startWorldEncounter(GameState& g, int entId, tu::Time now, std::unique_ptr<Battle>& out, std::string& why);
+Result finishWorldEncounter(GameState& g, const Battle& b, int entId, tu::Time now);
+bool startTrainingBattle(GameState& g, tu::Time now, std::unique_ptr<Battle>& out, std::string& why);   // free, no rewards
+
+// The general store: buying and selling are validated before anything changes, and sell prices are always below buy prices.
+struct ShopOffer { int kind; int id; int price; };   // kind: 0 Catch Charm, 1 Egg, 2 held item
+const std::vector<ShopOffer>& shopOffers();
+std::string shopOfferName(const ShopOffer& o);
+int itemBuyPrice(int itemId);
+int itemSellPrice(int itemId);
+int materialSellPrice(int material);
+Result shopBuy(GameState& g, size_t offerIndex);
+Result shopSellItem(GameState& g, int itemId);
+Result shopSellMaterial(GameState& g, int material);   // sells everything you have of it
+
+// ---- Quests ----
+QStatus questStatus(const GameState& g, int id);
+int questProgress(const GameState& g, int id, size_t objective);
+Result acceptQuest(GameState& g, int id);
+Result claimQuest(GameState& g, int id);
+void questEvent(GameState& g, QEvent ev, int key, int amount = 1);
 
 // ---- Save / load ----
 json::Value toJson(const GameState& g);

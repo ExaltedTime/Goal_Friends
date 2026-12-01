@@ -318,6 +318,7 @@ Result completeTask(GameState& g, int taskId, tu::Time now) {
     markActive(g, now.day);
     g.totalTasksDone++;
     g.completions.push_back(Completion{taskId, now.day, now.minute, late});
+    questEvent(g, QEvent::TaskCompleted, -1, 1);
 
     const int energy = energyFor(t->effort);
     const int coins = coinsFor(t->effort);
@@ -436,6 +437,8 @@ std::vector<int> candidatesFor(int level, bool rares, bool finalsOnly, int habit
 }
 }  // namespace
 
+std::vector<int> creaturePool(int level, bool rares, bool finalsOnly, int habitatMask) { return candidatesFor(level, rares, finalsOnly, habitatMask); }
+
 bool startBattle(GameState& g, BattleMode mode, int areaId, tu::Time now, std::unique_ptr<Battle>& out, std::string& why) {
     std::vector<Fighter> mine;
     int levelSum = 0;
@@ -503,6 +506,7 @@ Result finishBattle(GameState& g, const Battle& b, BattleMode mode) {
     for (const auto& c : b.caught) {
         const Result cr = addFriend(g, c.species, c.level);
         r.messages.insert(r.messages.end(), cr.messages.begin(), cr.messages.end());
+        questEvent(g, QEvent::CreatureCaught, -1, 1);
     }
     if (!b.over()) return r;
     g.battlesPlayed++;
@@ -511,6 +515,7 @@ Result finishBattle(GameState& g, const Battle& b, BattleMode mode) {
         return r;
     }
     g.battlesWon++;
+    questEvent(g, QEvent::BattleWon, -100, 1);
     int lvlSum = 0, n = 0;
     for (const auto& f : b.sides[1].team) { lvlSum += f.level; ++n; }
     const int avg = n > 0 ? lvlSum / n : 1;
@@ -657,7 +662,7 @@ Result dungeonCollect(GameState& g, DungeonRun& run, bool cleared) {
         r.messages.push_back(std::string("Loot: ") + itemInfo(it).name + " (" + rarityName(itemInfo(it).rarity) + ")");
     }
     if (cleared) for (int i = 0; i < run.eggs; ++i) { g.eggs.push_back(Egg{}); r.messages.push_back("Loot: an Egg!"); }
-    if (cleared) g.dungeonsCleared++;
+    if (cleared) { g.dungeonsCleared++; questEvent(g, QEvent::DungeonCleared, run.dungeon, 1); }
     run.active = false;
     run.coins = 0;
     run.items.clear();
@@ -738,6 +743,36 @@ json::Value toJson(const GameState& g) {
     o["battlesPlayed"] = g.battlesPlayed;
     o["lastArea"] = g.lastArea;
     o["lastDungeon"] = g.lastDungeon;
+    {
+        Value w = Value::object();
+        w["map"] = g.world.map; w["x"] = g.world.x; w["y"] = g.world.y;
+        Value vis = Value::array();
+        for (int m : g.world.visited) vis.push(m);
+        w["visited"] = vis;
+        Value ch = Value::array();
+        for (int id : g.world.chests) ch.push(id);
+        w["chests"] = ch;
+        Value nr = Value::array();
+        for (const auto& kv : g.world.nodeReady) { Value p = Value::array(); p.push(kv.first); p.push(kv.second); nr.push(p); }
+        w["nodes"] = nr;
+        Value sp = Value::array();
+        for (const auto& kv : g.world.spawns) { Value p = Value::array(); p.push(kv.first); p.push(kv.second.readyAt); p.push(kv.second.count); sp.push(p); }
+        w["spawns"] = sp;
+        o["world"] = w;
+        Value mats = Value::array();
+        for (int n : g.materials) mats.push(n);
+        o["materials"] = mats;
+        Value qs = Value::array();
+        for (const auto& q : g.quests) {
+            Value v = Value::object();
+            v["id"] = q.id; v["status"] = q.status;
+            Value pr = Value::array();
+            for (int p : q.progress) pr.push(p);
+            v["progress"] = pr;
+            qs.push(v);
+        }
+        o["quests"] = qs;
+    }
     {
         Value pl = Value::object();
         pl["nextId"] = g.planner.nextId;
@@ -864,6 +899,28 @@ bool fromJson(const json::Value& o, GameState& g) {
     n.battlesPlayed = o.at("battlesPlayed").asInt();
     n.lastArea = std::clamp(o.at("lastArea").asInt(), 0, kAreaCount - 1);
     n.lastDungeon = std::clamp(o.at("lastDungeon").asInt(), 0, kDungeonCount - 1);
+    {   // overworld, materials and quests: all optional, so older saves simply start with defaults
+        const auto& w = o.at("world");
+        n.world.map = std::clamp(w.at("map").asInt(0), 0, kWorldMaps - 1);
+        n.world.x = w.at("x").asInt(-1);
+        n.world.y = w.at("y").asInt(-1);
+        for (const auto& v : w.at("visited").arr()) { const int m = v.asInt(-1); if (m >= 0 && m < kWorldMaps) n.world.visited.insert(m); }
+        for (const auto& v : w.at("chests").arr()) { const Entity* e = worldEntity(v.asInt(-1)); if (e && e->kind == EntKind::Chest) n.world.chests.insert(e->id); }
+        for (const auto& v : w.at("nodes").arr()) if (v.arr().size() >= 2 && worldEntity(v.arr()[0].asInt(-1))) n.world.nodeReady[v.arr()[0].asInt()] = v.arr()[1].asInt64();
+        for (const auto& v : w.at("spawns").arr())
+            if (v.arr().size() >= 3 && worldEntity(v.arr()[0].asInt(-1))) n.world.spawns[v.arr()[0].asInt()] = SpawnState{v.arr()[1].asInt64(), std::max(0, v.arr()[2].asInt())};
+        for (size_t i = 0; i < o.at("materials").arr().size() && i < n.materials.size(); ++i) n.materials[i] = std::max(0, o.at("materials").arr()[i].asInt());
+        for (const auto& v : o.at("quests").arr()) {
+            const QuestDef* d = questDef(v.at("id").asInt(-1));
+            if (!d) continue;
+            QuestState s;
+            s.id = d->id;
+            s.status = std::clamp(v.at("status").asInt(2), 2, 4);
+            for (const auto& p : v.at("progress").arr()) s.progress.push_back(std::max(0, p.asInt()));
+            s.progress.resize(d->obj.size(), 0);
+            n.quests.push_back(std::move(s));
+        }
+    }
     {
         const auto& pl = o.at("planner");
         n.planner.nextId = std::max(1, pl.at("nextId").asInt(1));

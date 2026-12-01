@@ -456,3 +456,29 @@ What mattered:
 
 - The Project / Place / Time types are gone from the UI: a single **+ New block** button, no type chip. Blocks start in rotating palette
   colours. `kind` stays in the data model only so old saves load; it is ignored. Item categories now use just the block's title.
+
+## 26. The overworld (v2.0), after "Goal Friends: Overworld expansion"
+
+- **One adventure window, two views.** The planner window now has two tabs, **Planner** (the default view) and **Overworld**. The Tasks
+  tab has a button for each. It is still an ordinary window (not topmost, resizable, never grabs focus on its own); it only gets keyboard
+  input while you have clicked it, and held keys are cleared when it loses focus. It redraws at about 30 fps only while the Overworld is
+  visible, otherwise on demand.
+- **World** (`core/world.*`): three hand-built tile maps (Home Town 30x20, Whispering Woods 30x22, Golden Plains 34x20) with stable
+  entity ids (map * 100 + n). Entities: buildings (doors), NPCs, portals, dungeon entrances, gathering nodes, chests and wild creature
+  spawn points. Movement is tile by tile with collision, keyboard (WASD / arrows) or click (breadth-first pathfinding, ending next to
+  anything you can use), and a camera that follows the lead friend. Tests check that every entity is reachable from the spawn point.
+- **Town**: General store (buy Charms, Eggs and six common held items; sell materials and items at a third of the item price, so there is
+  no arbitrage), Creature centre (team order), Training hall (free practice battles, no rewards), Guild (quest board), your home (stats),
+  Elder Moss (story quests).
+- **Wild zones**: visible creatures picked deterministically per spawn point from the zone's species pool. Encounters cost no Energy and
+  pay a few coins, the creature returns after 20 minutes, and these fights do **not** count towards `battlesWon`, so dungeons stay gated by
+  real progress. Fleeing leaves the creature where it is. Herbs, timber and ore respawn after 30 minutes; chests open once (recorded
+  before paying). All six dungeons have an entrance in the wild zones and use the existing dungeon code and the existing battle screen,
+  which is drawn inside the adventure window for world fights (the strip panel shows a note instead, so two windows never fight over one battle).
+- **Quests** (`core/quests.*`): nine quests (story, side, guild contract, productivity, hybrid) with a lifecycle of locked, available,
+  accepted, complete and claimed. Objectives listen to events fired from the game (task completed, battle won, creature caught, dungeon
+  cleared, item collected, place discovered), count only from acceptance and can only be claimed once.
+- **Saving**: `world`, `quests` and `materials` are optional in `save.json`; unknown ids are dropped, a position inside a wall falls back to
+  the spawn point, and an old save loads with defaults (tested).
+- **Not in this slice** (from the proposal): building interiors, town tiers, crafting, weather and day/night, NPC schedules,
+  companion following, procedural expeditions and endless dungeons, trainers and alpha creatures, reputation. They are extensions.

@@ -22,10 +22,13 @@ struct Input {
     bool left = false, right = false, home = false, endKey = false, del = false;
     bool selectAll = false, copy = false, cut = false, undo = false;
     bool ctrl = false, shift = false;
+    // overworld controls: movement keys are held state, interact (E / Space) and journal (J) are one-frame presses
+    bool kUp = false, kDown = false, kLeft = false, kRight = false;
+    bool interact = false, journal = false;
     // Clears everything that happens once per frame; the mouse position and button state stay.
     void endFrame() {
         pressed = false; wheel = 0; typed.clear(); paste.clear();
-        backspace = enter = escape = left = right = home = endKey = del = selectAll = copy = cut = undo = false;
+        backspace = enter = escape = left = right = home = endKey = del = selectAll = copy = cut = undo = interact = journal = false;
     }
 };
 
@@ -78,6 +81,8 @@ public:
     // The planner lives in its own window: the host draws it with framePlanner() and opens it when this returns true.
     void framePlanner(gfx::Gfx& gx, float W, float H, Input& in, double dt, long long nowMs, tu::Time now);
     bool takePlannerRequest() { const bool w = plannerWanted_; plannerWanted_ = false; return w; }
+    bool plannerAnimating() const { return advAnimating_; }   // the adventure window wants steady frames (overworld view)
+    bool takeWindowSizeRequest(float& w, float& h) { if (advNeedW_ <= 0) return false; w = advNeedW_; h = advNeedH_; advNeedW_ = advNeedH_ = 0; return true; }
 
     static constexpr float kStrip = 150.f;
     static constexpr float kPanelH = 520.f;
@@ -109,6 +114,15 @@ private:
     void initBattleUi();
     void drawGuide(const Rect& b);
     void drawPlanner(const Rect& b);
+    // overworld (second view of the adventure window)
+    void drawOverworld(const Rect& b);
+    void drawWorldDialog(const Rect& b);
+    void drawQuestRows(const Rect& b, const char* giver, bool journal = false);
+    int idleFrameFor(int k) const { return (static_cast<int>(animT_ * 0.8f + static_cast<float>(k) * 1.7f) % 7 == 6) ? 1 : 0; }
+    void worldInteract(int entId);
+    void worldFight(int entId);
+    void worldStartTraining();
+    void worldEnterDungeon(int dungeonId);
     struct PlSize { float w, h; };
     struct PlRect { float x, y, w, h, zoneY; };
     PlSize plSize(int id);
@@ -202,6 +216,17 @@ private:
     bool itemPicker_ = false;
     // planner
     bool plannerWanted_ = false;
+    int advView_ = 0;                                    // 0 planner (the default), 1 overworld
+    bool advAnimating_ = false;
+    float advNeedW_ = 0, advNeedH_ = 0;                  // the window must be at least this big (set while a battle is shown)
+    // overworld state (what persists lives in GameState::world; this is only presentation)
+    bool wInit_ = false, wMoving_ = false;
+    float wMoveT_ = 0, wBannerT_ = 0, wScroll_ = 0;
+    int wFromX_ = 0, wFromY_ = 0, wToX_ = 0, wToY_ = 0, wDirX_ = 0, wDirY_ = 1, wFace_ = 1, wPendingEnt_ = -1, wDlgEnt_ = -1, wShopTab_ = 0, wLastMap_ = -1;
+    std::vector<std::pair<int, int>> wPath_;
+    enum class WDlg { None, Shop, Centre, Guild, Home, Dungeon, Talk, Journal } wDlg_ = WDlg::None;
+    int worldFightEnt_ = -1;                             // -1: not a world fight, -2: practice battle, otherwise the creature's entity id
+    bool worldBattle_ = false, inAdv_ = false;           // a battle shown in the adventure window instead of the strip panel
     int plColorFor_ = -1, plBarDrag_ = 0;                 // colour popup: block id (or -1) and which bar is being dragged
     float plHue_ = 0, plSat_ = 0.7f, plVal_ = 0.9f;
     std::string plHex_;

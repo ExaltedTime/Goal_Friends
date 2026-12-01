@@ -478,13 +478,20 @@ void Ui::plTagPopup(const Rect& canvas) {
 
 // ---- the planner window ---------------------------------------------------------
 
-void Ui::framePlanner(gfx::Gfx& gx, float W, float H, Input& in, double /*dt*/, long long nowMs, tu::Time now) {
+void Ui::framePlanner(gfx::Gfx& gx, float W, float H, Input& in, double dt, long long nowMs, tu::Time now) {
     gx_ = &gx; in_ = &in; W_ = W; H_ = H;
     consumed_ = false; blocked_ = false; fieldClicked_ = false;
+    dt_ = static_cast<float>(dt);
+    animT_ += dt_;
+    advAnimating_ = false;
     backgroundTick(nowMs, now);
     if (in.escape && focusField_ >= 0) focusField_ = -1;
     gx.fillRect(0, 0, W, H, rgba(20, 24, 36));
-    drawPlanner({12, 10, W - 24, H - 20});
+    // Two views in one window. The planner is the default; the overworld is the other tab.
+    if (button(12, 10, 112, 32, "Planner", advView_ == 0 ? kBlue : kBtn, true, 13)) advView_ = 0;
+    if (button(130, 10, 124, 32, "Overworld", advView_ == 1 ? kBlue : kBtn, true, 13)) advView_ = 1;
+    if (advView_ == 1) drawOverworld({12, 52, W - 24, H - 64});
+    else drawPlanner({12, 52, W - 24, H - 64});
     float ty = H - 40 - 28.f * static_cast<float>(toasts_.size());
     for (const auto& t : toasts_) {   // the same toasts as the strip shows, so ticking an item gives visible feedback here too
         const float w = std::min(W - 20, gx.textWidth(t.text, 13, true) + 28);

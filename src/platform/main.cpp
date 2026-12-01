@@ -334,6 +334,18 @@ void noteModifiers(ui::Input& in) {
     in.ctrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
     in.shift = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
 }
+// Overworld keys: held directions, and one-frame presses for use (E / Space) and the journal (J).
+bool worldKey(ui::Input& in, WPARAM vk, bool down) {
+    switch (vk) {
+        case VK_UP: case 'W': in.kUp = down; return true;
+        case VK_DOWN: case 'S': in.kDown = down; return true;
+        case VK_LEFT: case 'A': in.kLeft = down; return true;
+        case VK_RIGHT: case 'D': in.kRight = down; return true;
+        case 'E': case VK_SPACE: if (down) in.interact = true; return true;
+        case 'J': if (down) in.journal = true; return true;
+        default: return false;
+    }
+}
 bool editKeyDown(ui::Input& in, WPARAM vk) {
     noteModifiers(in);
     switch (vk) {
@@ -398,6 +410,17 @@ void renderPlanner(App& a) {
     a.plIn.endFrame();
     a.plDirty = false;
     a.plLastRender = nowMs;
+    float needW = 0, needH = 0;
+    if (a.ui->takeWindowSizeRequest(needW, needH) && !IsZoomed(a.plHwnd)) {   // a battle needs room: grow the window if it is too small
+        const int cw = static_cast<int>(needW * a.scale), ch = static_cast<int>(needH * a.scale);
+        if (pw < cw || ph < ch) {
+            RECT wr, cr;
+            GetWindowRect(a.plHwnd, &wr);
+            GetClientRect(a.plHwnd, &cr);
+            const int w2 = (wr.right - wr.left) - (cr.right - cr.left) + std::max(pw, cw), h2 = (wr.bottom - wr.top) - (cr.bottom - cr.top) + std::max(ph, ch);
+            SetWindowPos(a.plHwnd, nullptr, 0, 0, std::min(w2, static_cast<int>(a.work.right - a.work.left)), std::min(h2, static_cast<int>(a.work.bottom - a.work.top)), SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+        }
+    }
     if (a.ui->takeDirty()) a.needSave = true;
 }
 
@@ -445,15 +468,24 @@ LRESULT CALLBACK plannerProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             a->plDirty = true;
             renderPlanner(*a);
             return 0;
-        case WM_KEYDOWN:
-            if (editKeyDown(a->plIn, wp)) { renderPlanner(*a); return 0; }
+        case WM_KEYDOWN: {
+            const bool w = worldKey(a->plIn, wp, true);
+            const bool e = editKeyDown(a->plIn, wp);
+            if (w || e) { a->plDirty = true; renderPlanner(*a); return 0; }
             break;
+        }
+        case WM_KEYUP:
+            if (worldKey(a->plIn, wp, false)) return 0;
+            break;
+        case WM_KILLFOCUS:
+            a->plIn.kUp = a->plIn.kDown = a->plIn.kLeft = a->plIn.kRight = false;   // never leave you walking when the window loses focus
+            return 0;
         case WM_CHAR:
             editChar(hwnd, a->plIn, static_cast<wchar_t>(wp));
             renderPlanner(*a);
             return 0;
         case WM_TIMER:
-            if (wp == TIMER_PLANNER && (a->plDirty || GetTickCount64() - a->plLastRender >= 500)) renderPlanner(*a);
+            if (wp == TIMER_PLANNER && (a->plDirty || a->ui->plannerAnimating() || GetTickCount64() - a->plLastRender >= 500)) renderPlanner(*a);
             return 0;
         case WM_SIZE:
             a->plDirty = true;
@@ -501,12 +533,12 @@ void openPlanner(App& a) {
         RegisterClassExW(&wc);
         const int w = static_cast<int>(1180 * a.scale), h = static_cast<int>(760 * a.scale);
         const int sw = a.work.right - a.work.left, sh = a.work.bottom - a.work.top;
-        a.plHwnd = CreateWindowExW(0, wc.lpszClassName, L"Goal Friends - Planner", WS_OVERLAPPEDWINDOW,   // an ordinary window: not topmost, resizable
+        a.plHwnd = CreateWindowExW(0, wc.lpszClassName, L"Goal Friends", WS_OVERLAPPEDWINDOW,   // an ordinary window: not topmost, resizable
                                    a.work.left + std::max(0, (sw - w) / 2), a.work.top + std::max(0, (sh - h) / 3), std::min(w, sw), std::min(h, sh), nullptr, nullptr, a.inst, nullptr);
         if (!a.plHwnd) return;
     }
     ShowWindow(a.plHwnd, IsIconic(a.plHwnd) ? SW_RESTORE : SW_SHOW);
-    SetTimer(a.plHwnd, TIMER_PLANNER, 50, nullptr);
+    SetTimer(a.plHwnd, TIMER_PLANNER, 33, nullptr);
     SetForegroundWindow(a.plHwnd);
     a.plDirty = true;
     renderPlanner(a);
