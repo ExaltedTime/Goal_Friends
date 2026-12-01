@@ -404,3 +404,14 @@ What mattered:
   from the game's own sprite. Regenerate it with `gf_dump_sprite` and `tools/make_icon.py`. The tray icon uses the same icon.
 - The task form and guide give approximate times for the effort sizes: S about 10 minutes, M 25, L an hour, XL two hours
   (XP matches the Focus timer's 1 XP per minute).
+
+## 21. Focus sessions removed, icon bar, notifications off (v1.6)
+
+- **Focus sessions are gone** (tab, timer, lock, Energy/XP reward and the pulsing Battle button). Tasks are now the only source of
+  XP and Energy, as the first design principle says. The sections above that mention them are history.
+- **The bottom bar uses pixel icons** (Tasks, Friends, Dex, Shop, Battle, Guide; 14x14 on the sprite pixel grid, names appear on
+  hover, the Tasks icon carries a red due-count badge). The tabs inside the panel keep their names. The left-side status pill
+  (Energy / Coins / Streak / Eggs and the sleepy hint) was removed; the panel header still shows Energy and Coins.
+- **Reminder notifications are off by default** (`Settings::notifications`, a checkbox in the Tasks tab). While off, reminders
+  still advance their state silently, but no balloon, toast or nag bubble appears. The hotkey-conflict balloon is unaffected.
+- Hidden mode now redraws only every 5 seconds (nothing needs checking per second any more).

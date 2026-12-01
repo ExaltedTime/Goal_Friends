@@ -249,8 +249,10 @@ void slowTick(App& a) {
         a.needSave = true;
     }
     {
+        // Reminders always advance their state, but nothing is shown unless notifications are switched on.
         const auto msgs = gf::pollReminders(a.game, now);
-        if (!msgs.empty()) {
+        if (!msgs.empty()) a.needSave = true;
+        if (!msgs.empty() && a.game.settings.notifications) {
             std::string text;
             if (msgs.size() == 1) text = msgs[0].text;
             else {
@@ -282,7 +284,7 @@ void toggleVisible(App& a) {
         renderFrame(a);
     } else {
         presentBlank(a);
-        setFrameInterval(a, 1000);  // only a once-a-second check for a finishing focus session
+        setFrameInterval(a, 5000);  // nothing to draw while hidden; the slow timer does the real work
     }
 }
 

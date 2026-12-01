@@ -185,16 +185,6 @@ void Ui::bar(float x, float y, float w, float h, double frac, gfx::Color c) {
 void Ui::backgroundTick(long long nowMs, tu::Time now) {
     nowMs_ = nowMs;
     now_ = now;
-    // Focus timer completion: the Battle button lights up and a notification is sent (no popup).
-    if (focusRunning_ && nowMs_ >= focusEndMs_) {
-        focusRunning_ = false;
-        const gf::Result r = gf::completeFocus(g_, focusMinutes_, now_);
-        for (const auto& m : r.messages) toast(m);
-        balloon("Focus session complete! Your friends are ready for a battle whenever you are.");
-        focusDone_ = focusMinutes_;
-        battleReady_ = true;
-        dirty_ = true;
-    }
 }
 
 void Ui::refreshDue() {
@@ -220,8 +210,6 @@ void Ui::frame(gfx::Gfx& gx, float W, float H, Input& in, double dt, long long n
     backgroundTick(nowMs, now);
     dueTimer_ -= static_cast<float>(dt);
     if (dueTimer_ <= 0 || dirty_) refreshDue();
-    // During a focus session only the Focus tab is reachable.
-    if (focusRunning_ && tab_ != Tab::None && tab_ != Tab::Focus) tab_ = Tab::Focus;
     if (!toasts_.empty()) animating_ = true;
     for (auto& t : toasts_) t.life -= static_cast<float>(dt);
     toasts_.erase(std::remove_if(toasts_.begin(), toasts_.end(), [](const Toast& t) { return t.life <= 0; }), toasts_.end());
@@ -364,10 +352,38 @@ void Ui::paintGround(float gy, float gh) {
     }
 }
 
+// 14x14 pixel icons for the bottom bar: '#' draws in the body colour, '+' in the accent colour.
+void Ui::drawTabIcon(Tab t, float x, float y, float cell, gfx::Color body, gfx::Color accent) {
+    static const char* const kIcons[6][14] = {
+        {"##############", "#............#", "#..........++#", "#.........++.#", "#........++..#", "#.++....++...#", "#..++..++....#", "#...++++.....#", "#....++......#", "#............#", "#............#", "#............#", "#............#", "##############"},
+        {"..............", "..##......##..", ".####....####.", ".############.", "##############", "###..####..###", "###..####..###", "##############", "#####+..+#####", "##############", ".############.", "..##########..", "...########...", ".............."},
+        {"..............", "..###########.", ".#..........#.", ".#.+++++++..#.", ".#..........#.", ".#.########.#.", ".#..........#.", ".#.########.#.", ".#..........#.", ".#.#####....#.", ".#..........#.", ".############.", "..###########.", ".............."},
+        {"..............", ".....####.....", "....#....#....", "....#....#....", "..##########..", ".#..........#.", ".#....++....#.", ".#...+..+...#.", ".#...+..+...#.", ".#....++....#.", ".#..........#.", "..##########..", "..............", ".............."},
+        {"##..........##", "###........###", ".###......###.", "..###....###..", "...###..###...", "....######....", ".....####.....", "....######....", "...###..###...", "..+##....##+..", ".+++......+++.", "..+........+..", "..............", ".............."},
+        {"..............", "....######....", "...########...", "..###....###..", "..###....###..", "........###...", ".......###....", "......###.....", "......###.....", "..............", "......###.....", "......###.....", "..............", ".............."}
+    };
+    int idx = -1;
+    switch (t) {
+        case Tab::Tasks: idx = 0; break;
+        case Tab::Friends: idx = 1; break;
+        case Tab::Dex: idx = 2; break;
+        case Tab::Shop: idx = 3; break;
+        case Tab::Battle: idx = 4; break;
+        case Tab::Guide: idx = 5; break;
+        default: return;
+    }
+    for (int r = 0; r < 14; ++r) {
+        const char* row = kIcons[idx][r];
+        for (int c = 0; c < 14; ++c) {
+            if (row[c] == '#') gx_->fillRect(x + static_cast<float>(c) * cell, y + static_cast<float>(r) * cell, cell, cell, body);
+            else if (row[c] == '+') gx_->fillRect(x + static_cast<float>(c) * cell, y + static_cast<float>(r) * cell, cell, cell, accent);
+        }
+    }
+}
+
 void Ui::drawWorld(float dt) {
     const float gh = 54.f, gy = H_ - gh;
     drawGround(gy, gh);
-    const bool lock = locked();
 
     // Walkers follow the party.
     std::vector<int> ids = g_.party;
@@ -475,7 +491,7 @@ void Ui::drawWorld(float dt) {
         gx_->fillRect(sx + 7.f * cell, gy + 3.f * cell, 10.f * cell, cell, rgba(0, 0, 0, 38));
         gx_->sprite(gfx::SpriteKind::Species, f->species, frame, w.dir < 0, sx, sy, size);
         if (sleepy) gx_->text("z z", xPx - 10, sy - 6, 40, 16, 12, kText, TF_BOLD);
-        if (!lock && !blocked_ && !consumed_ && in_->pressed && hover(sx, sy, size, size) && !(panel_.w > 0 && tab_ != Tab::None && hover(panel_.x, panel_.y, panel_.w, panel_.h))) {
+        if (!blocked_ && !consumed_ && in_->pressed && hover(sx, sy, size, size) && !(panel_.w > 0 && tab_ != Tab::None && hover(panel_.x, panel_.y, panel_.w, panel_.h))) {
             consumed_ = true;
             w.hopV = 190;
             w.hop = 0.01f;
@@ -486,9 +502,7 @@ void Ui::drawWorld(float dt) {
         if (w.friendId == lead && tab_ == Tab::None) {
             const int due = dueNow_;
             std::string t;
-            if (focusRunning_) t = "Stay focused!";
-            else if (battleReady_) t = "Battle time?";
-            else if (due > 0) t = std::to_string(due) + " to do!";
+            if (due > 0) t = std::to_string(due) + " to do!";
             else if (nagSeconds_ > 0) t = "Hey!";
             if (!t.empty()) {
                 animating_ = true;  // the bubble bobs
@@ -500,47 +514,35 @@ void Ui::drawWorld(float dt) {
         }
     }
 
-    // HUD on a soft dark pill so it stays readable on the translucent ground.
-    std::string hud = "Energy " + std::to_string(g_.energy) + "   Coins " + std::to_string(g_.coins) + "   Streak " + std::to_string(g_.globalStreak) + "d";
-    if (!g_.eggs.empty()) hud += "   Eggs " + std::to_string(g_.eggs.size());
-    const float hw = gx_->textWidth(hud, 13, true) + 22;
-    gx_->fillRect(8, gy + 6, hw, 22, rgba(10, 14, 24, 150), 11);
-    gx_->text(hud, 19, gy + 6, hw, 22, 13, rgba(255, 255, 255), TF_VCENTER | TF_BOLD);
-    std::string second;
-    gfx::Color secondCol = rgba(255, 255, 255, 235);
-    if (focusRunning_) {
-        const long long left = std::max(0LL, (focusEndMs_ - nowMs_) / 1000);
-        second = "Focus " + two(static_cast<int>(left / 60)) + ":" + two(static_cast<int>(left % 60)) + "  (everything else is locked)";
-        secondCol = kAccent;
-    } else if (sleepy) {
-        second = "Your friends are sleepy. Finish a task to wake them!";
-    }
-    if (!second.empty()) {
-        const float sw = gx_->textWidth(second, 12, true) + 22;
-        gx_->fillRect(8, gy + 31, sw, 20, rgba(10, 14, 24, 150), 10);
-        gx_->text(second, 19, gy + 31, sw, 20, 12, secondCol, TF_VCENTER | TF_BOLD);
-    }
-
+    // Bottom-bar buttons are pixel icons (names show on hover); the names stay on the tabs inside the panel.
     struct TabBtn { Tab t; const char* label; };
-    const TabBtn tabs[] = {{Tab::Tasks, "Tasks"}, {Tab::Friends, "Friends"}, {Tab::Dex, "Dex"}, {Tab::Shop, "Shop"}, {Tab::Focus, "Focus"}, {Tab::Battle, "Battle"}, {Tab::Guide, "Guide"}};
-    const float bw = 74, bgap = 5;
-    float bx = W_ - (bw + bgap) * 7 - 6;
+    const TabBtn tabs[] = {{Tab::Tasks, "Tasks"}, {Tab::Friends, "Friends"}, {Tab::Dex, "Dex"}, {Tab::Shop, "Shop"}, {Tab::Battle, "Battle"}, {Tab::Guide, "Guide"}};
+    const int nTabs = static_cast<int>(sizeof(tabs) / sizeof(tabs[0]));
+    const float bw = 46, bh = 36, bgap = 6;
+    const float icell = groundCell(*gx_);
+    float bx = W_ - (bw + bgap) * static_cast<float>(nTabs) - 6;
+    const float byy = gy + 9;
     for (const auto& tb : tabs) {
-        std::string label = tb.label;
-        if (tb.t == Tab::Tasks) {
-            if (dueTab_ > 0) label += " (" + std::to_string(dueTab_) + ")";
-        }
         const bool active = tab_ == tb.t;
-        const bool enabled = g_.started && (!lock || tb.t == Tab::Focus);
-        gfx::Color col = active ? kAccent : rgba(40, 48, 70, 225);
-        if (tb.t == Tab::Battle && battleReady_ && !active) {
-            label = "Battle!";
-            const float pulse = 0.5f + 0.5f * std::sin(animT_ * 5.f);
-            col = gfx::Color{0.55f + 0.4f * pulse, 0.35f + 0.25f * pulse, 0.12f, 1.f};
+        const bool enabled = g_.started;
+        const bool hv = enabled && !blocked_ && hover(bx, byy, bw, bh);
+        const gfx::Color col = active ? kAccent : (hv ? rgba(62, 74, 106, 235) : rgba(40, 48, 70, 225));
+        if (button(bx, byy, bw, bh, "", col, enabled, 12) && enabled) tab_ = active ? Tab::None : tb.t;
+        const gfx::Color body = !enabled ? kDim : active ? rgba(34, 34, 48) : rgba(228, 234, 255);
+        const gfx::Color accent = !enabled ? kDim : active ? rgba(120, 70, 10) : kAccent;
+        const float ix = std::round((bx + (bw - 14 * icell) / 2) / icell) * icell, iy = std::round((byy + (bh - 14 * icell) / 2) / icell) * icell;
+        drawTabIcon(tb.t, ix, iy, icell, body, accent);
+        if (tb.t == Tab::Tasks && dueTab_ > 0) {
+            const std::string n = std::to_string(dueTab_);
+            const float nw = std::max(16.f, gx_->textWidth(n, 11, true) + 8);
+            gx_->fillRect(bx + bw - nw + 4, byy - 5, nw, 16, rgba(214, 64, 64), 8);
+            gx_->text(n, bx + bw - nw + 4, byy - 5, nw, 16, 11, rgba(255, 255, 255), TF_CENTER | TF_VCENTER | TF_BOLD);
         }
-        if (button(bx, gy + 12, bw, 30, label, col, enabled, 12) && enabled) {
-            tab_ = active ? Tab::None : tb.t;
-            if (tb.t == Tab::Battle) battleReady_ = false;
+        if (hv) {
+            const float tw = gx_->textWidth(tb.label, 12, true) + 16;
+            const float tx = std::clamp(bx + bw / 2 - tw / 2, 4.f, W_ - tw - 4);
+            gx_->fillRect(tx, byy - 28, tw, 20, rgba(10, 14, 24, 235), 10);
+            gx_->text(tb.label, tx, byy - 28, tw, 20, 12, rgba(255, 255, 255), TF_CENTER | TF_VCENTER | TF_BOLD);
         }
         bx += bw + bgap;
     }
@@ -570,14 +572,10 @@ void Ui::drawPanel() {
 
     if (tab_ != Tab::Start) {
         struct T { Tab t; const char* n; };
-        const T tabs[] = {{Tab::Tasks, "Tasks"}, {Tab::Friends, "Friends"}, {Tab::Dex, "Dex"}, {Tab::Shop, "Shop"}, {Tab::Focus, "Focus"}, {Tab::Battle, "Battle"}, {Tab::Guide, "Guide"}};
+        const T tabs[] = {{Tab::Tasks, "Tasks"}, {Tab::Friends, "Friends"}, {Tab::Dex, "Dex"}, {Tab::Shop, "Shop"}, {Tab::Battle, "Battle"}, {Tab::Guide, "Guide"}};
         float x = panel_.x + 12;
         for (const auto& t : tabs) {
-            const bool enabled = !locked() || t.t == Tab::Focus;
-            if (button(x, 10, 88, 30, t.n, tab_ == t.t ? kBlue : kBtn, enabled, 13)) {
-                tab_ = t.t;
-                if (t.t == Tab::Battle) battleReady_ = false;
-            }
+            if (button(x, 10, 88, 30, t.n, tab_ == t.t ? kBlue : kBtn, true, 13)) tab_ = t.t;
             x += 92;
         }
         gx_->text("Energy " + std::to_string(g_.energy) + "   Coins " + std::to_string(g_.coins), x + 10, 10, 300, 30, 13, kAccent, TF_VCENTER | TF_BOLD);
@@ -597,7 +595,6 @@ void Ui::drawPanel() {
         case Tab::Friends: drawFriends(body); break;
         case Tab::Dex: drawDex(body); break;
         case Tab::Shop: drawShop(body); break;
-        case Tab::Focus: drawFocus(body); break;
         case Tab::Battle: drawBattle(body); break;
         case Tab::Guide: drawGuide(body); break;
         default: break;
@@ -824,13 +821,17 @@ void Ui::drawTasks(const Rect& b) {
         fy += 32;
     }
     bool ch = false;
-    formRemind_ = checkbox(fx, fy, "Remind me (notifications)", formRemind_, ch);
+    formRemind_ = checkbox(fx, fy, "Remind me at the right time", formRemind_, ch);
     fy += 28;
     if (button(fx, fy, fw, 34, "Add task", kGreen, true, 14)) submitTaskForm();
     fy += 44;
     const bool before = g_.settings.confirmDone;
     g_.settings.confirmDone = checkbox(fx, fy, "Ask \"really done?\" before completing", g_.settings.confirmDone, ch);
     if (before != g_.settings.confirmDone) dirty_ = true;
+    fy += 28;
+    const bool nBefore = g_.settings.notifications;
+    g_.settings.notifications = checkbox(fx, fy, "Show reminder notifications", g_.settings.notifications, ch);
+    if (nBefore != g_.settings.notifications) dirty_ = true;
 }
 
 // ---------------------------------------------------------------------------
@@ -1043,41 +1044,6 @@ void Ui::drawShop(const Rect& b) {
 }
 
 // ---------------------------------------------------------------------------
-// Focus
-// ---------------------------------------------------------------------------
-
-void Ui::drawFocus(const Rect& b) {
-    const float cx = b.x + b.w / 2;
-    gx_->text("Focus session", b.x, b.y, b.w, 30, 22, kAccent, TF_CENTER | TF_BOLD);
-    gx_->text("Work without distractions. While the timer runs the rest of the app is locked. When it ends you earn Energy and XP, and the Battle button lights up.", b.x + 100, b.y + 36, b.w - 200, 40, 13, kDim, TF_CENTER | TF_WRAP);
-    if (focusRunning_) {
-        const long long left = std::max(0LL, (focusEndMs_ - nowMs_) / 1000);
-        const double frac = 1.0 - static_cast<double>(left) / (focusMinutes_ * 60.0);
-        gx_->text(two(static_cast<int>(left / 60)) + ":" + two(static_cast<int>(left % 60)), b.x, b.y + 110, b.w, 90, 72, kText, TF_CENTER | TF_BOLD | TF_VCENTER);
-        bar(cx - 250, b.y + 220, 500, 14, frac, kGreen);
-        gx_->text("Stay focused. Your friends are cheering you on!", b.x, b.y + 244, b.w, 24, 13, kDim, TF_CENTER);
-        gx_->text("Tasks, friends, shop and battles are locked until the session ends (or you cancel).", b.x, b.y + 268, b.w, 24, 12, kAccent, TF_CENTER);
-        if (button(cx - 70, b.y + 290, 140, 38, "Cancel session", rgba(130, 50, 50), true, 13)) {
-            focusRunning_ = false;
-            toast("Focus session cancelled (no reward).");
-        }
-        return;
-    }
-    gx_->text("Choose a length", b.x, b.y + 100, b.w, 22, 14, kText, TF_CENTER | TF_BOLD);
-    const int mins[] = {15, 25, 45};
-    const char* names[] = {"15 min", "25 min", "45 min"};
-    for (int i = 0; i < 3; ++i)
-        if (button(cx - 192 + i * 130, b.y + 134, 122, 44, names[i], focusMinutes_ == mins[i] ? kBlue : kBtn, true, 14)) focusMinutes_ = mins[i];
-    gx_->text("Reward: " + std::to_string(std::max(1, (focusMinutes_ + 9) / 10)) + " Energy and " + std::to_string(focusMinutes_) + " XP", b.x, b.y + 192, b.w, 22, 13, kAccent, TF_CENTER);
-    if (button(cx - 90, b.y + 232, 180, 48, "Start focusing", kGreen, true, 16)) {
-        focusRunning_ = true;
-        focusEndMs_ = nowMs_ + static_cast<long long>(focusMinutes_) * 60 * 1000;
-        focusDone_ = 0;
-        toast("Focus started. Good luck!");
-    }
-}
-
-// ---------------------------------------------------------------------------
 // Battle
 // ---------------------------------------------------------------------------
 
@@ -1109,8 +1075,6 @@ void Ui::initBattleUi() {
     curSlot_ = 0;
     pendingMove_ = -1;
     resultLines_.clear();
-    focusDone_ = 0;
-    battleReady_ = false;
     playing_ = false;
     fastPlay_ = false;
     floats_.clear();
@@ -1340,11 +1304,6 @@ void Ui::drawBattle(const Rect& b) {
         }
         const float rx = b.x + lw + 20, rw = b.w - lw - 20;
         float y0 = b.y;
-        if (focusDone_ > 0) {
-            card(rx, y0, rw, 38, rgba(36, 60, 44));
-            gx_->text("Focus session complete! Your friends are ready to battle.", rx, y0, rw, 38, 14, kGreen, TF_CENTER | TF_VCENTER | TF_BOLD);
-            y0 += 46;
-        }
         gx_->fillRect(rx, y0, rw, 96, tint(ar.colorTop, 70), 10);
         gx_->text(ar.name, rx + 14, y0 + 4, rw - 28, 26, 19, kText, TF_BOLD);
         gx_->text(ar.desc, rx + 14, y0 + 30, rw - 28, 20, 12, kDim);
@@ -1625,7 +1584,7 @@ const std::vector<GuideSection>& guideSections() {
         std::vector<GuideSection> v;
         v.push_back({"Welcome", {
             "# What is Goal Friends?",
-            "Real-life tasks power your creature collection. Your friends can't level up by playing alone: finishing tasks and focus sessions is the only way to earn XP, Energy and Coins. You then spend that progress on levelling, hatching new friends and battling.",
+            "Real-life tasks power your creature collection. Your friends can't level up by playing alone: finishing tasks is the only way to earn XP, Energy and Coins. You then spend that progress on levelling, hatching new friends and battling.",
             "# The strip",
             "Your friends wander along the bottom of the screen. The buttons on the right open the panels; drag an open panel by its top bar to move it. Click a friend to open their page. A speech bubble over your lead friend shows how many tasks are due.",
             "# Hiding the strip",
@@ -1639,14 +1598,14 @@ const std::vector<GuideSection>& guideSections() {
             "New tasks don't repeat by default. Use Repeat to make a task daily, on chosen weekdays, every N days, weekly or monthly. Use Time to give it a window (morning, afternoon, evening) or a specific time.",
             "# Rewards",
             "- Effort S / M / L / XL gives 10 / 25 / 60 / 120 XP, 1 / 2 / 4 / 8 Energy and 2 / 5 / 12 / 24 Coins.",
-            "- Pick the size by how long the task takes you: S is about 10 minutes (a quick errand), M about 25 minutes, L about an hour, XL about two hours or a big chunk of your morning. XP matches the Focus timer, which pays 1 XP per minute.",
+            "- Pick the size by how long the task takes you: S is about 10 minutes (a quick errand), M about 25 minutes, L about an hour, XL about two hours or a big chunk of your morning.",
             "- The XP goes to your lead friend (the first one in your party).",
             "- Streak bonus: +5% XP per consecutive completion of a recurring task (up to +50%), plus +2% per day of your overall streak (up to +20%).",
             "- Finish a timed task after its window has closed (within 2 hours) and you get half XP. Missing a recurring task completely resets its streak.",
             "# Reminders",
             "Tasks with a time or window send a notification when they start, nudges 30 minutes and 2 hours later, and one near the end of the window. Press Snooze on a task to be reminded in an hour. Between 22:00 and 08:00 reminders are held back.",
             "# Sleepy friends",
-            "If a whole day passes with no tasks or focus sessions, your friends get sleepy. They nap on the strip and fight with -20% ATK and SPD until you finish something. Nothing is ever lost."}});
+            "If a whole day passes with no tasks finished, your friends get sleepy. They nap on the strip and fight with -20% ATK and SPD until you finish something. Nothing is ever lost."}});
         v.push_back({"Friends & eggs", {
             "# Your team",
             "You bring a party of 6 into battle; every other friend waits in the Box. Open a friend in the Friends tab to move them in or out. The < and > buttons change their place in the party: the first friend is the lead, and the first three start every battle.",
@@ -1661,13 +1620,6 @@ const std::vector<GuideSection>& guideSections() {
             "- A friend you already own is turned into coins instead.",
             "# The Dex",
             "The Dex lists every friend. You can read the moves of every friend you have met or owned."}});
-        v.push_back({"Focus sessions", {
-            "# How it works",
-            "Pick a length (15, 25 or 45 minutes) and start. When the timer ends you earn 1 Energy per 10 minutes, XP for your lead friend equal to the minutes, and it counts as activity for your streak.",
-            "# Staying focused",
-            "While a session runs the rest of the app is locked: only the Focus tab works. You can cancel, but you get no reward.",
-            "# Afterwards",
-            "No window pops up. Instead the Battle button on the strip pulses and your lead friend asks if it's battle time. Open Battle whenever you're ready."}});
         v.push_back({"Battles", {
             "# The basics",
             "Each side brings a team of 6; 3 friends fight at once and 3 wait on the bench. Each turn you pick an action for every active friend: use a move, switch to a bench friend, and in wild battles use a Catch Charm or run away.",
@@ -1739,7 +1691,7 @@ const std::vector<GuideSection>& guideSections() {
             "- Use Cleanse moves against Wound, Daze and Doom, and Spread moves when several foes are weak.",
             "- Stun and Trap are strong but have long cooldowns. Save them for the foe that worries you most.",
             "- Healers and shielders can target allies. Put one on your team and aim their moves at whoever needs them.",
-            "- Short on Energy? Do a task or a focus session. Even a small S task gives you 1.",
+            "- Short on Energy? Do a task. Even a small S task gives you 1.",
             "# Keeping the habit",
             "- Add recurring tasks with a time window so reminders nudge you at the right moment.",
             "- A streak is worth protecting: even one small task a day keeps your friends happy and your bonuses growing."}});

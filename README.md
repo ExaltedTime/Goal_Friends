@@ -1,7 +1,7 @@
 # Goal Friends
 
 A creature collector that lives as a slim strip along the bottom of your screen. **Real-life tasks are the only
-way to progress**: finishing tasks (and focus sessions) earns XP, Energy and Coins, which you spend on levelling
+way to progress**: finishing tasks earns XP, Energy and Coins, which you spend on levelling
 friends, hatching eggs, and strategic triple battles.
 
 See [DESIGN.md](DESIGN.md) for the design and [ROSTER.md](ROSTER.md) for all 31 friends and their moves.
@@ -13,10 +13,8 @@ Native C++20, Win32 + Direct2D, no third-party libraries. Placeholder art is gen
 What's in it:
 - Transparent, always-on-top, full-width strip along the bottom of the work area (click-through where empty), tray icon
 - One-off and recurring tasks (daily, chosen weekdays, every N days, weekly, monthly), time windows, grace period,
-  per-task streaks, reminders as tray notifications with nudges, snooze and quiet hours (22:00 to 08:00)
+  per-task streaks, optional reminder notifications (off by default) with nudges, snooze and quiet hours (22:00 to 08:00)
 - XP, levels (1 to 50), evolution, Energy, Coins, global streak, "sleepy" friends after a missed day
-- Focus sessions (15 / 25 / 45 min, plus a 1-minute test) that lock the rest of the app while they run and award Energy
-  when they finish (no popup: the Battle button pulses)
 - Shop (Eggs hatch after 5 completed tasks; Catch Charms), party of 6 plus a Box, dex of 31 friends
 - 150 friends with 600 unique moves and ability-themed pixel art
 - Triple battles: 6-friend teams, 3 active at once, cooldowns and 20+ status effects, wild encounters, trainer

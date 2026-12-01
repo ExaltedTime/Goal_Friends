@@ -350,23 +350,6 @@ Result completeTask(GameState& g, int taskId, tu::Time now) {
     return r;
 }
 
-Result completeFocus(GameState& g, int minutes, tu::Time now) {
-    Result r;
-    if (minutes <= 0) return r;
-    markActive(g, now.day);
-    const int energy = std::max(1, (minutes + 9) / 10);
-    g.energy += energy;
-    r.ok = true;
-    r.messages.push_back("Focus session complete! +" + std::to_string(energy) + " Energy.");
-    const int lead = leadFriendId(g);
-    if (lead >= 0) {
-        const Result xr = addXp(g, lead, minutes);
-        r.messages.push_back("+" + std::to_string(minutes) + " XP to " + species(findFriend(g, lead)->species).name + ".");
-        r.messages.insert(r.messages.end(), xr.messages.begin(), xr.messages.end());
-    }
-    return r;
-}
-
 // ---------------------------------------------------------------------------
 // Reminders
 // ---------------------------------------------------------------------------
@@ -765,6 +748,7 @@ json::Value toJson(const GameState& g) {
 
     Value st = Value::object();
     st["confirmDone"] = g.settings.confirmDone;
+    st["notifications"] = g.settings.notifications;
     st["quietStart"] = g.settings.quietStart;
     st["quietEnd"] = g.settings.quietEnd;
     o["settings"] = st;
@@ -863,6 +847,7 @@ bool fromJson(const json::Value& o, GameState& g) {
     for (size_t i = 0; i < o.at("bag").arr().size() && i < n.bag.size(); ++i) n.bag[i] = std::max(0, o.at("bag").arr()[i].asInt());
     n.rngSeed = static_cast<uint32_t>(o.at("rngSeed").asInt64(12345));
     n.settings.confirmDone = o.at("settings").at("confirmDone").asBool(true);
+    n.settings.notifications = o.at("settings").at("notifications").asBool(false);
     n.settings.quietStart = o.at("settings").at("quietStart").asInt(22 * 60);
     n.settings.quietEnd = o.at("settings").at("quietEnd").asInt(8 * 60);
 

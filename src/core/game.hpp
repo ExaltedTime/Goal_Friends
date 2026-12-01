@@ -65,6 +65,7 @@ struct ReminderState { int taskId = 0; int day = 0; int stage = 0; long long sno
 
 struct Settings {
     bool confirmDone = true;
+    bool notifications = false;   // reminder notifications (Windows balloons, in-app toasts and the nag bubble); off by default
     int quietStart = 22 * 60;
     int quietEnd = 8 * 60;
 };
@@ -135,9 +136,6 @@ Result buyCharm(GameState& g);
 Result addFriend(GameState& g, int speciesId, int level);  // duplicates become coins
 Result setPartyMember(GameState& g, int friendId, bool inParty);
 int leadFriendId(const GameState& g);
-
-// ---- Focus sessions ----
-Result completeFocus(GameState& g, int minutes, tu::Time now);
 
 // ---- Reminders ----
 struct ReminderMsg { int taskId; std::string text; };

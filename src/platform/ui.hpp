@@ -18,7 +18,7 @@ struct Input {
     bool backspace = false, enter = false, escape = false;
 };
 
-enum class Tab { None, Start, Tasks, Friends, Dex, Shop, Focus, Battle, Guide };
+enum class Tab { None, Start, Tasks, Friends, Dex, Shop, Battle, Guide };
 
 // A friend walking on the strip. Position is in ground cells (one cell = one sprite pixel) and moves in whole-cell steps
 // locked to the frame, so the motion is perfectly even instead of jittering between 2 and 6 pixel jumps.
@@ -62,9 +62,8 @@ public:
     bool animating() const { return animating_; }
     // True during battle replays, floating numbers and toasts: things that need smoother frames than walking friends.
     bool effectsActive() const { return playing_ || !floats_.empty() || !toasts_.empty(); }
-    // Cheap work that must keep running while the window is hidden (a focus session ending).
+    // Keeps the clock current while the window is hidden.
     void backgroundTick(long long nowMs, tu::Time now);
-    bool locked() const { return focusRunning_; }  // during a focus session everything except the Focus tab is off limits
 
     static constexpr float kStrip = 150.f;
     static constexpr float kPanelH = 520.f;
@@ -89,7 +88,7 @@ private:
     void drawFriends(const Rect& b);
     void drawDex(const Rect& b);
     void drawShop(const Rect& b);
-    void drawFocus(const Rect& b);
+    void drawTabIcon(Tab t, float x, float y, float cell, gfx::Color body, gfx::Color accent);
     void drawBattle(const Rect& b);
     void drawDungeonSelect(const Rect& b, float lw);
     void beginDungeon();
@@ -157,13 +156,6 @@ private:
     float scrollFriends_ = 0, scrollDex_ = 0;
     float taskContent_[2] = {0, 0};   // content heights from the previous frame, so scrolling is clamped before drawing
     float guideContent_ = 0;
-
-    // focus
-    bool focusRunning_ = false;
-    long long focusEndMs_ = 0;
-    int focusMinutes_ = 25;
-    int focusDone_ = 0;  // minutes of the session that just finished (0 = none)
-    bool battleReady_ = false;  // a focus session ended: the Battle button pulses until you open it
 
     // guide
     int guideSection_ = 0;
