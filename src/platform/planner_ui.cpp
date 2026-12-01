@@ -232,8 +232,9 @@ void Ui::drawPlanner(const Rect& b) {
     const float ty = b.y;
     float tx = b.x;
     auto addBlock = [&](gf::BlockKind k) {
-        const float n = static_cast<float>(g_.planner.blocks.size() % 8);
-        const int nid = gf::plannerAddBlock(g_, k, 40 - plPanX_ + n * 26, 30 - plPanY_ + n * 26);
+        // Spread new blocks over a loose grid so they don't pile up on each other.
+        const int n = static_cast<int>(g_.planner.blocks.size()) % 12;
+        const int nid = gf::plannerAddBlock(g_, k, 20 - plPanX_ + static_cast<float>(n % 4) * 300, 20 - plPanY_ + static_cast<float>(n / 4) * 170);
         plEdit_ = nid;
         focusField_ = 1000 + nid;
         fieldClicked_ = true;
