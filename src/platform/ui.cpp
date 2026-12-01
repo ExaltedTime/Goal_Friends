@@ -1236,7 +1236,13 @@ void Ui::battleAfterTurn() {
 void Ui::battleFinish(bool ran) {
     if (worldBattle_ && !dungeon_.active) {   // a fight started in the overworld: its own rules for rewards
         resultLines_.clear();
-        if (worldFightEnt_ >= 0) {
+        if (worldFightEnt_ == -3) {
+            const gf::Result r = gf::expeditionFightOver(g_, *battle_);
+            if (ran) resultLines_.push_back("You pulled back.");
+            else if (battle_->winner == 0) resultLines_.push_back("You won the battle!");
+            for (const auto& m : r.messages) resultLines_.push_back(m);
+            wReturnToExp_ = true;
+        } else if (worldFightEnt_ >= 0) {
             const gf::Result r = gf::finishWorldEncounter(g_, *battle_, worldFightEnt_, now_);
             if (ran) resultLines_.push_back("You got away safely.");
             else if (battle_->winner == 0) resultLines_.push_back("You won the battle!");
@@ -1556,7 +1562,7 @@ void Ui::drawBattle(const Rect& b) {
             battleAdvance();
         }
     }
-    gx_->text("Your bench: " + std::to_string(shownBench(0)) + "   Turn " + std::to_string(battle_->turn + (playing_ ? 0 : 1)) + "   " + (dungeon_.active ? gf::dungeon(dungeon_.dungeon).name + std::string(" F") + std::to_string(dungeon_.floor) + "/" + std::to_string(gf::dungeon(dungeon_.dungeon).floors) : ar.name), b.x + b.w - 330, pY + cardH - 18, 326, 16, 10, kDim, TF_RIGHT);
+    gx_->text("Your bench: " + std::to_string(shownBench(0)) + "   Turn " + std::to_string(battle_->turn + (playing_ ? 0 : 1)) + "   " + (dungeon_.active ? gf::runName(dungeon_) + std::string(" F") + std::to_string(dungeon_.floor) + (gf::runFloors(dungeon_) > 0 ? "/" + std::to_string(gf::runFloors(dungeon_)) : std::string()) : ar.name), b.x + b.w - 330, pY + cardH - 18, 326, 16, 10, kDim, TF_RIGHT);
 
     // Floating damage / heal numbers
     for (auto& ft : floats_) {
@@ -1772,20 +1778,28 @@ const std::vector<GuideSection>& guideSections() {
         }
         v.push_back({"Overworld", {
             "# What it is",
-            "The Overworld is a small explorable world in the second tab of the planner window: open it from the Tasks tab with the Overworld button. It has a town, two wild zones, dungeon entrances and quests. It never steals focus and nothing in it expires, so you can ignore it for days.",
+            "The Overworld is an explorable world in the second tab of the planner window (open it from the Tasks tab with the Overworld button). Six regions, a town you can grow, shops, wild friends, dungeons, expeditions and quests. It never steals focus and nothing in it expires or punishes you, so you can ignore it for days.",
             "# Moving around",
-            "Walk with WASD or the arrow keys, or click a spot (or a person, building or creature) and your lead friend walks there. Press E or Space, or click, to use whatever you are facing. J opens the Journal. Walking into a wild creature, a gathering spot or a chest uses it.",
-            "# Home Town",
-            "- General store: buy Catch Charms, Eggs and basic held items, and sell the herbs, timber and ore you gather, or items you do not need. Selling always pays less than buying.",
-            "- Creature centre: arrange your team. Your friends are healed after every battle anyway.",
-            "- Training hall: free practice battles with no Energy and no rewards.",
-            "- Guild: the quest board.   Your home: your collection and stats.   Elder Moss: story quests.",
-            "# Wild zones",
-            "Whispering Woods (north) and Golden Plains (east) show wild friends you can fight, with no Energy cost. A win pays a few coins and the creature comes back about twenty minutes later. These fights do not count towards the battle wins that unlock dungeons, so Energy from real tasks stays the engine of progress. Herbs, timber and ore regrow after half an hour. Chests can be opened once.",
-            "# Dungeons",
-            "All six dungeons have an entrance out here. Walk up and press E: it shows the Energy cost and any requirement before you commit. They work exactly like the dungeons in the Battle tab.",
+            "Walk with WASD or the arrow keys, or click a spot (or a person, building or creature) and your lead friend walks there; two more party friends follow behind. Press E or Space, or click, to use whatever you are facing. J opens the Journal. Walking into a wild creature, a trainer, a gathering spot, a fishing spot or a chest uses it. Calm mode switches off weather, bobbing and shimmer, and Large mode makes everything bigger.",
+            "# Home Town and its buildings",
+            "Walk through a door to go inside and talk to the person at the counter. The General store, Creature centre, Training hall, Guild and your home are there from the start.",
+            "- General store: Catch Charms, Eggs and basic held items; sell materials and items (always for less than they cost).",
+            "- Creature centre: arrange your team. Training hall: free practice battles. Guild: the quest board, and the town fund.",
+            "- Donate to the town fund at the Guild to grow the town. Tier 2 (150 coins and the quest 'Missing in the woods') builds the Blacksmith (crafts held items), Apothecary (charms, eggs and tonics) and Market (daily rotating stock, treasure maps, rumours). Tier 3 (500 coins and two dungeon clears) builds the Laboratory (collection rewards), Arena (tournaments), Farm (plants grow while you work) and Bank (small daily interest).",
+            "- Reputation from quests, trainers, alpha creatures and donations gives shop discounts (50 reputation: 5% off, 150: 10%).",
+            "# The regions",
+            "Whispering Woods (north) and Golden Plains (east) are open. Azure Coast opens after the quest 'Missing in the woods', Frostpeak Mountains after you clear a dungeon, and the Ancient Ruins after three. A closed way always tells you why.",
+            "- Wild friends: no Energy cost, a few coins for a win, back about 20 minutes later. Some only appear at night, by day or in the rain; the weather is the same all day, for everyone. Alpha creatures are much stronger, cannot be charmed, and drop a rare item (back after a day). Trainers fight once.",
+            "- Herbs, timber and ore regrow after 30 minutes; fish bite again after 10. Chests open once. Buried treasure appears after you buy that region's treasure map at the Market.",
+            "- Field abilities: a friend in your party with Heavy Hitter, Brawn Power, Reckless or Guts can smash loose rocks hiding caches; one with Slippery, Dew Skin, Regenerator or Wound Heal can cross fords to islands.",
+            "- Free fights in the world do not count towards the battle wins that unlock dungeons, so Energy from real tasks stays the engine of progress.",
+            "# Dungeons, expeditions and the tower",
+            "- Every dungeon has an entrance out here and shows its Energy cost first.",
+            "- Wayfarer's Gate (plains): a seeded expedition through fights, a puzzle, treasure or a merchant or an elite foe, a rest site and a boss. Choose your route; your team's health carries on, and your progress is saved so you can stop and come back. Beaten or leaving, you keep the items and half the coins.",
+            "- Sunken Archive (ruins): a handcrafted dungeon. Breaking its seal the first time gives a permanent reward.",
+            "- Endless Tower (mountains): floors without end, with a milestone item every fifth floor and a personal record.",
             "# Quests",
-            "Accept quests at the Guild or from Elder Moss. They listen to what you do: tasks completed, battles won, friends befriended, dungeons cleared, things gathered and places discovered. Progress counts from the moment you accept (never retroactively), rewards can only be claimed once, and there is a hybrid quest that mixes real tasks with adventure, which is optional like the rest."}});
+            "Accept quests at the Guild or from Elder Moss. They listen to what you do: tasks completed, battles won, friends befriended, dungeons cleared, things gathered, crafted or donated, trainers and alphas beaten and places discovered. Progress counts from the moment you accept (never retroactively), rewards can only be claimed once, and the hybrid quest mixing real tasks with adventure is optional like the rest."}});
         v.push_back({"Planner", {
             "# What it is",
             "The Planner is a canvas for organising your work. Open it from the Tasks tab with the Open planner button. It is a normal window of its own: it doesn't stay on top of other windows, it shows in the taskbar, and you can resize, move, minimise and close it whenever you like. Your changes are saved as you go.",

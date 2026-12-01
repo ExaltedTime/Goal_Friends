@@ -5,7 +5,7 @@
 
 namespace gf {
 
-enum class QEvent { TaskCompleted, BattleWon, CreatureCaught, DungeonCleared, ItemCollected, LocationDiscovered };
+enum class QEvent { TaskCompleted, BattleWon, CreatureCaught, DungeonCleared, ItemCollected, LocationDiscovered, ItemCrafted, Donated, TrainerBeaten, AlphaDefeated, ExpeditionCleared };
 
 struct Objective {
     QEvent ev = QEvent::TaskCompleted;

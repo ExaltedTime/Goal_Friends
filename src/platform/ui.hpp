@@ -123,6 +123,9 @@ private:
     void worldFight(int entId);
     void worldStartTraining();
     void worldEnterDungeon(int dungeonId);
+    void worldStartSpecial(int kind);
+    void worldExpeditionFight();
+    void drawExpedition(const Rect& dlg);
     struct PlSize { float w, h; };
     struct PlRect { float x, y, w, h, zoneY; };
     PlSize plSize(int id);
@@ -220,12 +223,13 @@ private:
     bool advAnimating_ = false;
     float advNeedW_ = 0, advNeedH_ = 0;                  // the window must be at least this big (set while a battle is shown)
     // overworld state (what persists lives in GameState::world; this is only presentation)
-    bool wInit_ = false, wMoving_ = false;
-    float wMoveT_ = 0, wBannerT_ = 0, wScroll_ = 0;
-    int wFromX_ = 0, wFromY_ = 0, wToX_ = 0, wToY_ = 0, wDirX_ = 0, wDirY_ = 1, wFace_ = 1, wPendingEnt_ = -1, wDlgEnt_ = -1, wShopTab_ = 0, wLastMap_ = -1;
-    std::vector<std::pair<int, int>> wPath_;
-    enum class WDlg { None, Shop, Centre, Guild, Home, Dungeon, Talk, Journal } wDlg_ = WDlg::None;
-    int worldFightEnt_ = -1;                             // -1: not a world fight, -2: practice battle, otherwise the creature's entity id
+    bool wInit_ = false, wMoving_ = false, wReturnToExp_ = false;
+    float wMoveT_ = 0, wBannerT_ = 0, wScroll_ = 0, wHintT_ = 0;
+    int wFromX_ = 0, wFromY_ = 0, wToX_ = 0, wToY_ = 0, wDirX_ = 0, wDirY_ = 1, wFace_ = 1, wPendingEnt_ = -1, wPendX_ = -1, wPendY_ = -1;
+    int wDlgEnt_ = -1, wDlgBuilding_ = 0, wShopTab_ = 0, wLastMap_ = -1;
+    std::vector<std::pair<int, int>> wPath_, wTrail_;
+    enum class WDlg { None, Building, Dungeon, Talk, Journal, Expedition, Gate } wDlg_ = WDlg::None;
+    int worldFightEnt_ = -1;                             // -1: a dungeon or other run, -2: practice battle, -3: expedition fight, otherwise the creature or trainer's entity id
     bool worldBattle_ = false, inAdv_ = false;           // a battle shown in the adventure window instead of the strip panel
     int plColorFor_ = -1, plBarDrag_ = 0;                 // colour popup: block id (or -1) and which bar is being dragged
     float plHue_ = 0, plSat_ = 0.7f, plVal_ = 0.9f;

@@ -17,8 +17,9 @@ What's in it:
 - XP, levels (1 to 50), evolution, Energy, Coins, global streak, "sleepy" friends after a missed day
 - Planner (opened from the Tasks tab, in its own resizable window): a canvas of coloured, rounded blocks that nest inside each other and are joined by arrows; their items
   are real tasks that pay out when ticked
-- Overworld (second tab of the planner window): a town, two wild zones with visible creatures, gathering, chests, dungeon entrances,
-  a general store and a guild with nine quests. Walk with WASD or click
+- Overworld (second tab of the planner window): six regions and a growing town with twelve buildings you walk into, wild creatures,
+  alphas, trainers, fishing, field abilities, day/night and weather, expeditions, an endless tower, an arena, crafting, a market, a bank,
+  a farm and 18 quests. Walk with WASD or click
 - Shop (Eggs hatch after 5 completed tasks; Catch Charms), party of 6 plus a Box, dex of 31 friends
 - 150 friends with 600 unique moves and ability-themed pixel art
 - Triple battles: 6-friend teams, 3 active at once, cooldowns and 20+ status effects, wild encounters, trainer

@@ -482,3 +482,27 @@ What mattered:
   the spawn point, and an old save loads with defaults (tested).
 - **Not in this slice** (from the proposal): building interiors, town tiers, crafting, weather and day/night, NPC schedules,
   companion following, procedural expeditions and endless dungeons, trainers and alpha creatures, reputation. They are extensions.
+
+## 27. The full overworld (v2.1): everything in the proposal
+
+- **Six regions and a room for every building**: Home Town (38x26), Whispering Woods, Golden Plains, Frostpeak Mountains, Azure Coast and
+  Ancient Ruins, plus twelve interiors (one clerk each). 172 things on 18 maps, all hand-placed; a test walks from the spawn point to every one.
+- **Town tiers** (`townTier`): donations to the town fund plus a story quest (tier 2) and dungeon clears (tier 3). Unbuilt lots are open grass
+  with a sign. Nothing ever shrinks.
+- **Economy** (`economy.cpp`): the store with reputation discounts, crafting at the Blacksmith and Apothecary (inputs always worth more than the
+  result sells for, checked by a test), a daily rotating Market (never cheaper than the store, stable across reloads), treasure maps, a Bank
+  (1%/day, capped), a Farm (real-time growth), and Museum milestones. Every purchase is validated before anything changes.
+- **Living world**: night and day by the real clock, weather by the real date (clear, rain, fog), creatures that only appear at night, by day or
+  in the rain, NPC schedules (the Elder moves in the evening; services never close), companions that trail behind the lead.
+- **Field abilities** reuse battle abilities: Smash (Heavy Hitter, Brawn Power, Reckless, Guts) breaks rocks that hide caches, Swim (Slippery,
+  Dew Skin, Regenerator, Wound Heal) crosses fords to islands. **Fishing**, **treasure maps** with buried chests, **trainers** (once) and
+  **alpha creatures** (strong, smart, no charm, a rare drop, a day to return) are in too. **Reputation** gives shop discounts.
+- **Expeditions** (`expedition.*`): a seeded room graph (entrance, battle or puzzle, treasure / merchant / elite, rest, boss) with a guaranteed
+  path to the boss, a handcrafted story dungeon (the Sunken Archive, permanent reward once), the **Endless Tower** and the **Arena** (floor-by-floor
+  runs reusing the dungeon code). Run state is saved (seed, room, cleared rooms, loot, team health), rewards are marked paid *before* paying so a
+  reload cannot pay twice, and a damaged run is dropped. 18 quests with the new event kinds.
+- **Accessibility**: Calm mode (no weather particles, bobbing or shimmer), Large mode (3x sprites), keyboard or mouse for everything, readable
+  dialogs. There is no audio in the app, so there is no volume control.
+- **Saving**: all optional; unknown ids are dropped on load. Note: map and entity ids changed from v2.0, so a v2.0 save's opened chests and
+  respawn timers may refer to different things now (position falls back safely to the spawn point if it is inside a wall); tasks, friends and
+  everything else are untouched.

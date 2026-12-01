@@ -33,6 +33,24 @@ const std::vector<QuestDef>& allQuests() {
         add(9, "The Apprentice's Trial", "Guild clerk", "Hybrid", "A blacksmith wants ore, proof you can fight, and proof you can finish your own work. An optional challenge.", {3, 4},
             {{QEvent::ItemCollected, MatOre, 3, "Gather iron ore"}, {QEvent::BattleWon, 2, 2, "Win battles on the Golden Plains"}, {QEvent::TaskCompleted, -1, 2, "Complete tasks"}},
             90, 0, 0, ItLeftovers);
+        add(10, "Fresh catch", "Guild clerk", "Side quest", "The market wants fish. Azure Coast is full of them.", {},
+            {{QEvent::ItemCollected, MatFish, 4, "Catch fish"}}, 40, 0, 0, -1);
+        add(11, "The smith's request", "Guild clerk", "Side quest", "The blacksmith wants to see your handiwork. Craft anything at the blacksmith or the apothecary.", {},
+            {{QEvent::ItemCrafted, -1, 1, "Craft something"}}, 50, 0, 0, -1);
+        add(12, "Over the mountain pass", "Elder Moss", "Story", "Beyond the plains lie the Frostpeak Mountains. Few have come back with stories. Go and see.", {5},
+            {{QEvent::LocationDiscovered, 3, 1, "Reach Frostpeak Mountains"}}, 80, 1, 0, -1);
+        add(13, "Alpha hunt", "Guild clerk", "Guild contract", "An alpha creature has been spooking travellers. They look just like the others, only much stronger. Beat one.", {},
+            {{QEvent::AlphaDefeated, -1, 1, "Defeat an alpha creature"}}, 120, 0, 0, ItScopeLens);
+        add(14, "Trainer trials", "Guild clerk", "Guild contract", "Prove your team against the trainers out in the wild.", {},
+            {{QEvent::TrainerBeaten, -1, 2, "Beat trainers"}}, 90, 0, 1, -1);
+        add(15, "Town builder", "Elder Moss", "Side quest", "A town grows when its people give to it. Donate to the town fund at the Guild.", {},
+            {{QEvent::Donated, -1, 150, "Donate coins to the town"}}, 60, 0, 0, ItVitalBerry);
+        add(16, "The ruins awaken", "Elder Moss", "Story", "The Sunken Archive under the Ancient Ruins holds what the old folk left behind. Clear it.", {12},
+            {{QEvent::DungeonCleared, 100, 1, "Clear the Sunken Archive"}}, 200, 0, 0, ItChampionBadge);
+        add(17, "Tournament day", "Guild clerk", "Guild contract", "The arena is open. Win a whole tournament.", {},
+            {{QEvent::DungeonCleared, 200, 1, "Win an arena tournament"}}, 150, 0, 0, -1);
+        add(18, "Expedition ready", "Guild clerk", "Guild contract", "Take the Wayfarer's Gate on the plains and bring back a finished expedition.", {},
+            {{QEvent::ExpeditionCleared, 0, 1, "Finish an expedition"}}, 100, 0, 1, -1);
         return v;
     }();
     return q;

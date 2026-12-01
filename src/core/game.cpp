@@ -601,7 +601,30 @@ int rollItem(std::mt19937& rng, int tier, int minRarity) {
     return 0;
 }
 
+std::unique_ptr<Battle> buildSpecialFloor(GameState& g, const DungeonRun& run, std::mt19937& rng) {
+    int levelSum = 0;
+    for (const auto& f : run.team) levelSum += f.level;
+    const int n = std::max(1, static_cast<int>(run.team.size()));
+    const int avg = std::max(1, static_cast<int>(std::lround(static_cast<double>(levelSum) / n)));
+    const bool arena = run.kind == 2;
+    const bool last = arena ? run.floor >= 3 : run.floor % 5 == 0;   // the arena's final round, or every fifth floor of the tower
+    const int level = std::clamp(arena ? avg + run.floor : avg + run.floor * 3 / 2, 1, kMaxLevel);
+    const int count = std::clamp(std::min(n, 3) + (!arena && run.floor >= 10 ? 1 : 0), 1, 4);
+    std::vector<Fighter> foes;
+    std::vector<int> pool = candidatesFor(std::max(level, last ? 33 : level), last, last && !arena, 63);
+    if (pool.empty()) pool = candidatesFor(level, true, false, 63);
+    for (int i = 0; i < count; ++i) {
+        const int sid = pool[static_cast<size_t>(pick(rng, static_cast<int>(pool.size())))];
+        foes.push_back(makeFighter(sid, std::clamp(level + (last ? 2 : pick(rng, 3) - 1), 1, kMaxLevel)));
+        g.dexSeen.insert(sid);
+    }
+    auto b = std::make_unique<Battle>(run.team, std::move(foes), static_cast<uint32_t>(rng()), false, last);
+    b->autoReplacePlayer = false;
+    return b;
+}
+
 std::unique_ptr<Battle> buildFloor(GameState& g, const DungeonRun& run, std::mt19937& rng) {
+    if (run.kind != 0) return buildSpecialFloor(g, run, rng);
     const DungeonDef& d = dungeon(run.dungeon);
     const Area& ar = area(d.area);
     const bool last = run.floor >= d.floors;
@@ -650,6 +673,28 @@ bool startDungeon(GameState& g, int id, tu::Time now, DungeonRun& run, std::uniq
     return true;
 }
 
+bool startSpecialRun(GameState& g, int kind, tu::Time now, DungeonRun& run, std::unique_ptr<Battle>& out, std::string& why) {
+    const int cost = 3;
+    if (g.energy < cost) { why = "Need " + std::to_string(cost) + " Energy (you have " + std::to_string(g.energy) + ")."; return false; }
+    run = DungeonRun{};
+    const bool sleepy = isSleepy(g, now.day);
+    for (int fid : g.party) {
+        const Friend* f = findFriend(g, fid);
+        if (f) run.team.push_back(makeFighter(f->species, f->level, sleepy, f->id, f->item));
+    }
+    if (run.team.empty()) { why = "You need at least one friend first."; return false; }
+    g.energy -= cost;
+    run.active = true;
+    run.kind = kind;
+    run.floor = 1;
+    auto rng = makeRng(g);
+    out = buildFloor(g, run, rng);
+    return true;
+}
+
+std::string runName(const DungeonRun& run) { return run.kind == 1 ? "Endless Tower" : run.kind == 2 ? "Arena" : dungeon(run.dungeon).name; }
+int runFloors(const DungeonRun& run) { return run.kind == 1 ? 0 : run.kind == 2 ? 3 : dungeon(run.dungeon).floors; }
+
 Result dungeonCollect(GameState& g, DungeonRun& run, bool cleared) {
     Result r;
     r.ok = true;
@@ -662,7 +707,8 @@ Result dungeonCollect(GameState& g, DungeonRun& run, bool cleared) {
         r.messages.push_back(std::string("Loot: ") + itemInfo(it).name + " (" + rarityName(itemInfo(it).rarity) + ")");
     }
     if (cleared) for (int i = 0; i < run.eggs; ++i) { g.eggs.push_back(Egg{}); r.messages.push_back("Loot: an Egg!"); }
-    if (cleared) { g.dungeonsCleared++; questEvent(g, QEvent::DungeonCleared, run.dungeon, 1); }
+    if (cleared && run.kind == 0) { g.dungeonsCleared++; questEvent(g, QEvent::DungeonCleared, run.dungeon, 1); }
+    if (cleared && run.kind == 2) questEvent(g, QEvent::DungeonCleared, 200, 1);
     run.active = false;
     run.coins = 0;
     run.items.clear();
@@ -684,6 +730,41 @@ Result dungeonFloorOver(GameState& g, DungeonRun& run, const Battle& b, std::uni
     g.battlesWon++;
     const DungeonDef& d = dungeon(run.dungeon);
     auto rng = makeRng(g);
+    if (run.kind != 0) {   // the tower and the arena
+        const bool arena = run.kind == 2;
+        const bool last = arena && run.floor >= 3;
+        const int coins = arena ? 25 * run.floor : 8 + 4 * run.floor + (run.floor % 5 == 0 ? 40 : 0);
+        run.coins += coins;
+        r.messages.push_back((arena ? "Round " : "Floor ") + std::to_string(run.floor) + " cleared: " + std::to_string(coins) + " coins.");
+        if (!arena) {
+            g.world.bestEndless = std::max(g.world.bestEndless, run.floor);
+            if (run.floor % 5 == 0) {
+                const int it = rollItem(rng, std::min(5, run.floor / 5), run.floor >= 10 ? 1 : 0);
+                run.items.push_back(it);
+                r.messages.push_back(std::string("Milestone! Found: ") + itemInfo(it).name + " (" + rarityName(itemInfo(it).rarity) + ")");
+            }
+        }
+        if (last) {
+            run.coins += 150;
+            g.world.reputation += 10;
+            r.messages.push_back("You win the tournament! +150 coins and +10 reputation.");
+            const Result c = dungeonCollect(g, run, true);
+            r.messages.insert(r.messages.end(), c.messages.begin(), c.messages.end());
+            return r;
+        }
+        run.team = b.sides[0].team;
+        for (Fighter& f : run.team) {
+            f.clearStatuses();
+            for (int& cdv : f.cd) cdv = 0;
+            for (bool& u : f.used) u = false;
+            f.lastMove = -1; f.lastDamageTaken = 0; f.abUsed = false;
+            if (f.alive()) f.hp = std::min(f.maxHp, f.hp + std::max(1, f.maxHp * 25 / 100));
+        }
+        run.floor++;
+        next = buildFloor(g, run, rng);
+        r.messages.push_back("Your party recovers a little and goes on to " + std::string(arena ? "round " : "floor ") + std::to_string(run.floor) + ".");
+        return r;
+    }
     const int tier = run.dungeon;
     const bool last = run.floor >= d.floors;
     const int coins = static_cast<int>((10 + 5 * run.floor) * (1.0 + 0.35 * tier)) + (last ? 40 + 10 * tier : 0);
@@ -746,18 +827,34 @@ json::Value toJson(const GameState& g) {
     {
         Value w = Value::object();
         w["map"] = g.world.map; w["x"] = g.world.x; w["y"] = g.world.y;
-        Value vis = Value::array();
-        for (int m : g.world.visited) vis.push(m);
-        w["visited"] = vis;
-        Value ch = Value::array();
-        for (int id : g.world.chests) ch.push(id);
-        w["chests"] = ch;
+        auto ints = [](const std::set<int>& s) { Value v = Value::array(); for (int n : s) v.push(n); return v; };
+        w["visited"] = ints(g.world.visited);
+        w["chests"] = ints(g.world.chests);
+        w["flags"] = ints(g.world.flags);
+        w["trainers"] = ints(g.world.trainersBeaten);
+        w["rocks"] = ints(g.world.rocksBroken);
+        w["museum"] = ints(g.world.museumClaimed);
         Value nr = Value::array();
         for (const auto& kv : g.world.nodeReady) { Value p = Value::array(); p.push(kv.first); p.push(kv.second); nr.push(p); }
         w["nodes"] = nr;
         Value sp = Value::array();
         for (const auto& kv : g.world.spawns) { Value p = Value::array(); p.push(kv.first); p.push(kv.second.readyAt); p.push(kv.second.count); sp.push(p); }
         w["spawns"] = sp;
+        w["townFund"] = g.world.townFund; w["reputation"] = g.world.reputation; w["bestEndless"] = g.world.bestEndless;
+        w["bank"] = g.world.bank; w["bankDay"] = g.world.bankDay; w["expCounter"] = g.world.expeditionCounter;
+        Value farm = Value::array();
+        for (long long f : g.world.farmReady) farm.push(f);
+        w["farm"] = farm;
+        {
+            const ExpeditionState& e = g.world.expedition;
+            Value x = Value::object();
+            x["active"] = e.active; x["story"] = e.story; x["seed"] = static_cast<long long>(e.seed); x["current"] = e.current;
+            x["visited"] = ints(e.visited); x["cleared"] = ints(e.cleared);
+            x["coins"] = e.coins; x["paid"] = e.rewardPaid; x["boss"] = e.bossDown;
+            Value it = Value::array(); for (int n : e.items) it.push(n); x["items"] = it;
+            Value hp = Value::array(); for (int n : e.hpPct) hp.push(n); x["hp"] = hp;
+            w["expedition"] = x;
+        }
         o["world"] = w;
         Value mats = Value::array();
         for (int n : g.materials) mats.push(n);
@@ -804,6 +901,8 @@ json::Value toJson(const GameState& g) {
     Value st = Value::object();
     st["confirmDone"] = g.settings.confirmDone;
     st["notifications"] = g.settings.notifications;
+    st["calmWorld"] = g.settings.calmWorld;
+    st["largeWorld"] = g.settings.largeWorld;
     st["quietStart"] = g.settings.quietStart;
     st["quietEnd"] = g.settings.quietEnd;
     o["settings"] = st;
@@ -906,9 +1005,46 @@ bool fromJson(const json::Value& o, GameState& g) {
         n.world.y = w.at("y").asInt(-1);
         for (const auto& v : w.at("visited").arr()) { const int m = v.asInt(-1); if (m >= 0 && m < kWorldMaps) n.world.visited.insert(m); }
         for (const auto& v : w.at("chests").arr()) { const Entity* e = worldEntity(v.asInt(-1)); if (e && e->kind == EntKind::Chest) n.world.chests.insert(e->id); }
-        for (const auto& v : w.at("nodes").arr()) if (v.arr().size() >= 2 && worldEntity(v.arr()[0].asInt(-1))) n.world.nodeReady[v.arr()[0].asInt()] = v.arr()[1].asInt64();
-        for (const auto& v : w.at("spawns").arr())
-            if (v.arr().size() >= 3 && worldEntity(v.arr()[0].asInt(-1))) n.world.spawns[v.arr()[0].asInt()] = SpawnState{v.arr()[1].asInt64(), std::max(0, v.arr()[2].asInt())};
+        for (const auto& v : w.at("flags").arr()) { const int f = v.asInt(-1); if (f >= 100 && f < 300) n.world.flags.insert(f); }
+        for (const auto& v : w.at("trainers").arr()) { const Entity* e = worldEntity(v.asInt(-1)); if (e && e->kind == EntKind::Trainer) n.world.trainersBeaten.insert(e->id); }
+        for (const auto& v : w.at("rocks").arr()) {
+            const int k = v.asInt(-1), m = k / 10000, y = (k / 100) % 100, x = k % 100;
+            if (k >= 0 && m < kWorldMaps && worldMap(m).at(x, y) == Tile::Rock) n.world.rocksBroken.insert(k);
+        }
+        for (const auto& v : w.at("museum").arr()) { const int i = v.asInt(-1); if (i >= 0 && i < static_cast<int>(museumMilestones().size())) n.world.museumClaimed.insert(i); }
+        for (const auto& v : w.at("nodes").arr()) {
+            const Entity* e = v.arr().size() >= 2 ? worldEntity(v.arr()[0].asInt(-1)) : nullptr;
+            if (e && (e->kind == EntKind::Node || e->kind == EntKind::Fish)) n.world.nodeReady[e->id] = v.arr()[1].asInt64();
+        }
+        for (const auto& v : w.at("spawns").arr()) {
+            const Entity* e = v.arr().size() >= 3 ? worldEntity(v.arr()[0].asInt(-1)) : nullptr;
+            if (e && e->kind == EntKind::Creature) n.world.spawns[e->id] = SpawnState{v.arr()[1].asInt64(), std::max(0, v.arr()[2].asInt())};
+        }
+        n.world.townFund = std::max(0, w.at("townFund").asInt());
+        n.world.reputation = std::max(0, w.at("reputation").asInt());
+        n.world.bestEndless = std::max(0, w.at("bestEndless").asInt());
+        n.world.bank = std::max(0, w.at("bank").asInt());
+        n.world.bankDay = w.at("bankDay").asInt();
+        n.world.expeditionCounter = std::max(0, w.at("expCounter").asInt());
+        for (size_t i = 0; i < w.at("farm").arr().size() && i < static_cast<size_t>(kFarmPlots); ++i) n.world.farmReady[i] = std::max<long long>(0, w.at("farm").arr()[i].asInt64());
+        {
+            const auto& x = w.at("expedition");
+            ExpeditionState e;
+            e.active = x.at("active").asBool();
+            e.story = x.at("story").asBool();
+            e.seed = static_cast<uint32_t>(x.at("seed").asInt64());
+            e.current = x.at("current").asInt();
+            for (const auto& v : x.at("visited").arr()) e.visited.insert(v.asInt());
+            for (const auto& v : x.at("cleared").arr()) e.cleared.insert(v.asInt());
+            e.coins = std::max(0, x.at("coins").asInt());
+            e.rewardPaid = x.at("paid").asBool();
+            e.bossDown = x.at("boss").asBool();
+            for (const auto& v : x.at("items").arr()) { const int it = v.asInt(-1); if (it >= 0 && it < ItCount) e.items.push_back(it); }
+            for (const auto& v : x.at("hp").arr()) e.hpPct.push_back(std::clamp(v.asInt(100), 0, 100));
+            const auto rooms = buildExpeditionRooms(e.seed, e.story);
+            if (e.active && (e.current < 0 || e.current >= static_cast<int>(rooms.size()) || e.rewardPaid)) e = ExpeditionState{};   // a damaged run is dropped rather than trusted
+            n.world.expedition = std::move(e);
+        }
         for (size_t i = 0; i < o.at("materials").arr().size() && i < n.materials.size(); ++i) n.materials[i] = std::max(0, o.at("materials").arr()[i].asInt());
         for (const auto& v : o.at("quests").arr()) {
             const QuestDef* d = questDef(v.at("id").asInt(-1));
@@ -968,6 +1104,8 @@ bool fromJson(const json::Value& o, GameState& g) {
     n.rngSeed = static_cast<uint32_t>(o.at("rngSeed").asInt64(12345));
     n.settings.confirmDone = o.at("settings").at("confirmDone").asBool(true);
     n.settings.notifications = o.at("settings").at("notifications").asBool(false);
+    n.settings.calmWorld = o.at("settings").at("calmWorld").asBool(false);
+    n.settings.largeWorld = o.at("settings").at("largeWorld").asBool(false);
     n.settings.quietStart = o.at("settings").at("quietStart").asInt(22 * 60);
     n.settings.quietEnd = o.at("settings").at("quietEnd").asInt(8 * 60);
 

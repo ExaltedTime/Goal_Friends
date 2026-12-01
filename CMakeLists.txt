@@ -18,6 +18,8 @@ add_library(gf_core STATIC
     src/core/textedit.cpp
     src/core/world.cpp
     src/core/quests.cpp
+    src/core/economy.cpp
+    src/core/expedition.cpp
     src/core/sprite.cpp)
 target_include_directories(gf_core PUBLIC src/core)
 if(MSVC)

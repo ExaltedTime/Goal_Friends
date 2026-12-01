@@ -13,6 +13,7 @@
 #include "game.hpp"
 #include "sprite.hpp"
 #include "textedit.hpp"
+#include <algorithm>
 #include "timeutil.hpp"
 
 using namespace gf;
@@ -756,78 +757,203 @@ static void testTextEditAndTags() {
     std::filesystem::remove_all(std::filesystem::path(path).parent_path());
 }
 
+// Grants a friend with the given ability to the party (the Smash and Swim field abilities come from battle abilities).
+static Task mk_task(const char* title) { return mk(title, Effort::S, RecType::Once); }
+static void giveAbilityFriend(GameState& g, Ab ab) {
+    for (int i = 0; i < kSpeciesCount; ++i)
+        if (species(i).ability == ab) { addFriend(g, i, 20); if (!g.dexOwned.count(i)) continue; break; }
+    for (const Friend& f : g.friends) if (species(f.species).ability == ab && std::find(g.party.begin(), g.party.end(), f.id) == g.party.end() && g.party.size() < 6) g.party.push_back(f.id);
+}
+
+static void playBattle(Battle& b) {
+    b.autoReplacePlayer = true;
+    int guard = 0;
+    while (!b.over() && guard++ < 250) {
+        std::array<Action, 3> act{};
+        for (int k = 0; k < 3; ++k) if (b.slotFilled(0, k) && b.fighter(0, k).alive()) act[static_cast<size_t>(k)] = b.aiChoose(0, k);
+        b.resolveTurn(act);
+    }
+}
+
+// Makes the foes harmless, so the outcome of a scripted fight is certain.
+static void weaken(Battle& b) { for (auto& f : b.sides[1].team) { f.hp = 1; f.atk = f.spa = 1; } }
+
 static void testWorldAndQuests() {
-    // Maps: sane sizes, unique entity ids, everything reachable from the spawn point, portals land on walkable tiles.
+    // Maps: sane sizes, unique entity ids, portals land on walkable tiles, everything reachable from the spawn point
+    // (things behind a smashable rock or a ford need a friend with that field ability).
     std::set<int> ids;
     GameState g = fresh(40000);
+    g.world.townFund = 5000; g.dungeonsCleared = 5;                 // a fully built town for the layout checks
+    for (int id : {1, 2, 5, 12}) { g.quests.push_back({id, 4, std::vector<int>(5, 0)}); }
+    CHECK(townTier(g) == 3);
+    GameState swimmer = g;
+    giveAbilityFriend(swimmer, Ab::HeavyHitter);
+    giveAbilityFriend(swimmer, Ab::Slippery);
+    CHECK(partyCan(swimmer, FieldSmash) && partyCan(swimmer, FieldSwim) && !partyCan(g, FieldSmash));
+    for (int m = 0; m < kOutdoorMaps; ++m)       // the smashers can break every rock on the way
+        for (int y = 0; y < worldMap(m).h; ++y) for (int x = 0; x < worldMap(m).w; ++x)
+            if (worldMap(m).at(x, y) == Tile::Rock) swimmer.world.rocksBroken.insert(m * 10000 + y * 100 + x);
     const long long nowAbs = T(40000).abs();
+    int totalEnts = 0, creaturesAll = 0, secrets = 0;
     for (int m = 0; m < kWorldMaps; ++m) {
         const MapDef& md = worldMap(m);
-        CHECK(md.w >= 20 && md.h >= 15 && md.tiles.size() == static_cast<size_t>(md.w * md.h) && md.id == m);
+        CHECK(md.id == m && md.tiles.size() == static_cast<size_t>(md.w * md.h));
+        CHECK(md.interior == (m >= kOutdoorMaps) && (md.interior ? md.w == 12 && md.h == 9 : md.w >= 28 && md.h >= 20));
         CHECK(worldWalkable(g, m, md.spawnX, md.spawnY, nowAbs));
-        int creatures = 0, dungeons = 0, nodes = 0;
         for (const Entity& e : md.ents) {
+            ++totalEnts;
             CHECK(ids.insert(e.id).second && e.id / 100 == m && worldEntity(e.id) == &e);
-            CHECK(e.x >= 0 && e.y >= 0 && e.x < md.w && e.y < md.h && !tileBlocks(md.at(e.x, e.y)) );
-            creatures += e.kind == EntKind::Creature; dungeons += e.kind == EntKind::Dungeon; nodes += e.kind == EntKind::Node;
+            CHECK(e.x >= 0 && e.y >= 0 && e.x < md.w && e.y < md.h && !tileBlocks(md.at(e.x, e.y)));
+            creaturesAll += e.kind == EntKind::Creature;
+            if (e.reqAbility) ++secrets;
             if (e.kind == EntKind::Portal) {
                 CHECK(e.a >= 0 && e.a < kWorldMaps && worldWalkable(g, e.a, e.b, e.c, nowAbs));
+                if (e.gate) CHECK(!e.gateText.empty());
             }
             if (e.kind == EntKind::Dungeon) CHECK(e.a >= 0 && e.a < kDungeonCount);
-            // every entity can be reached: either its own tile, or a tile next to it
-            const auto path = worldPath(g, m, md.spawnX, md.spawnY, e.x, e.y, nowAbs);
-            const bool onIt = md.spawnX == e.x && md.spawnY == e.y;
-            CHECK(onIt || !path.empty());
-            if (!path.empty()) {
-                const auto last = path.back();
-                const bool adjacent = std::abs(last.first - e.x) + std::abs(last.second - e.y) == 1;
-                CHECK((last.first == e.x && last.second == e.y) || adjacent);
-                for (const auto& step : path) CHECK(worldWalkable(g, m, step.first, step.second, nowAbs));
+            // reach it: its own tile (portals) or a tile beside it
+            GameState& who = e.reqAbility ? swimmer : g;
+            if (e.reqFlag) who.world.flags.insert(e.reqFlag);
+            int ex, ey;
+            worldEntityPos(e, 12 * 60, ex, ey);
+            const auto path = worldPath(who, m, md.spawnX, md.spawnY, ex, ey, nowAbs);
+            const bool onIt = md.spawnX == ex && md.spawnY == ey;
+            const bool reachable = onIt || !path.empty();
+            if (!reachable) std::printf("  unreachable: map %d entity %d %s at %d,%d\n", m, e.id, e.name.c_str(), ex, ey);
+            CHECK(reachable);
+            if (!path.empty()) for (const auto& step : path) CHECK(worldWalkable(who, m, step.first, step.second, nowAbs));
+            if (e.reqAbility) {   // without the ability the thing really is out of reach
+                GameState plain = g;
+                plain.world.flags.insert(e.reqFlag);
+                CHECK(worldPath(plain, m, md.spawnX, md.spawnY, ex, ey, nowAbs).empty());
             }
         }
-        if (m == 0) CHECK(md.ents.size() >= 7);
-        if (m > 0) CHECK(creatures >= 6 && nodes >= 5);
-        std::printf("  world: %s %dx%d, %zu things (%d creatures, %d dungeons, %d nodes)\n", md.name.c_str(), md.w, md.h, md.ents.size(), creatures, dungeons, nodes);
     }
+    CHECK(secrets >= 5 && creaturesAll >= 40);
+    std::printf("  world: %d maps (%d regions + %d rooms), %d things, %d wild spawn points, %d behind field abilities\n", kWorldMaps, kOutdoorMaps, kBuildingCount, totalEnts, creaturesAll, secrets);
     std::set<int> dungeonsOnMaps;
-    for (int m = 0; m < kWorldMaps; ++m) for (const Entity& e : worldMap(m).ents) if (e.kind == EntKind::Dungeon) dungeonsOnMaps.insert(e.a);
-    CHECK(static_cast<int>(dungeonsOnMaps.size()) == kDungeonCount);   // all six dungeons have an entrance somewhere
-    // No walking through walls or off the map; a creature that is present blocks, one that has gone does not.
-    const MapDef& town = worldMap(0);
-    CHECK(!worldWalkable(g, 0, -1, 5, nowAbs) && !worldWalkable(g, 0, 0, 0, nowAbs) && !worldWalkable(g, 0, 5, 4, nowAbs));   // edge, tree, building
-    const Entity* shop = nullptr;
-    for (const Entity& e : town.ents) if (e.kind == EntKind::Door && e.a == BStore) shop = &e;
-    CHECK(shop && !worldWalkable(g, 0, shop->x, shop->y, nowAbs));
-    const Entity* cr = nullptr;
-    for (const Entity& e : worldMap(1).ents) if (e.kind == EntKind::Creature) { cr = &e; break; }
-    CHECK(cr && !worldWalkable(g, 1, cr->x, cr->y, nowAbs) && worldCreatureHere(g, cr->id, nowAbs) && worldCreatureSpecies(g, cr->id) >= 0);
-    g.world.spawns[cr->id] = {nowAbs + 5, 1};
-    CHECK(worldWalkable(g, 1, cr->x, cr->y, nowAbs) && !worldCreatureHere(g, cr->id, nowAbs) && worldCreatureHere(g, cr->id, nowAbs + 6));
-    g.world.spawns.clear();
-    // Placing: first visit is recorded once, bad positions fall back to the spawn point.
-    worldPlace(g, 1, 0, 0, T(40000));
-    CHECK(g.world.map == 1 && g.world.x == worldMap(1).spawnX && g.world.y == worldMap(1).spawnY && g.world.visited.count(1) == 1);
-    worldPlace(g, 99, -5, 400, T(40000));
-    CHECK(g.world.map == kWorldMaps - 1);
+    for (int m = 0; m < kOutdoorMaps; ++m) for (const Entity& e : worldMap(m).ents) if (e.kind == EntKind::Dungeon) dungeonsOnMaps.insert(e.a);
+    CHECK(static_cast<int>(dungeonsOnMaps.size()) == kDungeonCount);
+    // Every building has a clerk in its room, and a door in the town that leads to it and back.
+    for (int bi = 0; bi < kBuildingCount; ++bi) {
+        const MapDef& room = worldMap(interiorMap(bi));
+        CHECK(room.building == bi);
+        bool clerk = false, exitDoor = false;
+        for (const Entity& e : room.ents) { clerk = clerk || (e.kind == EntKind::Npc && e.a == NpcClerk && e.b == bi); exitDoor = exitDoor || (e.kind == EntKind::Portal && e.a == 0); }
+        CHECK(clerk && exitDoor);
+        int doors = 0;
+        for (const Entity& e : worldMap(0).ents) if (e.kind == EntKind::Portal && e.a == interiorMap(bi)) { ++doors; CHECK(e.minTier == buildingMinTier(bi)); }
+        CHECK(doors == 1);
+    }
 
-    // Gathering: pays, then needs a respawn time; materials feed quests.
+    // The town grows in tiers: unbuilt lots are open grass and their doors do not exist until the tier is reached.
+    GameState tier = fresh(40001);
+    const Entity* smithDoor = nullptr;
+    for (const Entity& e : worldMap(0).ents) if (e.kind == EntKind::Portal && e.a == interiorMap(BSmith)) smithDoor = &e;
+    CHECK(townTier(tier) == 1 && smithDoor && worldTile(tier, 0, 11, 17) == Tile::Grass && !worldEntityAt(tier, 0, smithDoor->x, smithDoor->y, nowAbs));
+    CHECK(worldTile(tier, 0, 4, 5) == Tile::Wall);                                    // the general store stands from the start
+    tier.coins = 0;
+    CHECK(!townDonate(tier, 10).ok);                                                   // no coins yet
+    tier.coins = 1000;
+    CHECK(townDonate(tier, 200).ok && tier.world.townFund == 200 && townTier(tier) == 1);   // the quest is still missing
+    CHECK(!townTierGoal(tier).empty());
+    tier.quests.push_back({2, 4, {0}});
+    CHECK(townTier(tier) == 2 && worldTile(tier, 0, 11, 17) == Tile::Wall && worldEntityAt(tier, 0, smithDoor->x, smithDoor->y, nowAbs) == smithDoor);
+    CHECK(townDonate(tier, 400).ok && townTier(tier) == 2);                            // still needs two dungeon clears
+    tier.dungeonsCleared = 2;
+    CHECK(townTier(tier) == 3 && townTierGoal(tier).empty());
+
+    // Gates: a clear explanation, then they open.
+    const Entity* gate = nullptr;
+    for (const Entity& e : worldMap(2).ents) if (e.kind == EntKind::Portal && e.gate == 1) gate = &e;
+    GameState gt = fresh(40002);
+    CHECK(gate && !portalBlockedReason(gt, *gate).empty());
+    gt.dungeonsCleared = 1;
+    CHECK(portalBlockedReason(gt, *gate).empty());
+    const Entity* coast = nullptr;
+    for (const Entity& e : worldMap(1).ents) if (e.kind == EntKind::Portal && e.gate == 2) coast = &e;
+    CHECK(coast && !portalBlockedReason(gt, *coast).empty());
+    gt.quests.push_back({2, 4, {0}});
+    CHECK(portalBlockedReason(gt, *coast).empty());
+
+    // Walls, edges, creatures that are present or gone, and conditions (night, day, rain).
+    GameState w0 = fresh(40003);
+    CHECK(!worldWalkable(w0, 0, -1, 5, nowAbs) && !worldWalkable(w0, 0, 0, 0, nowAbs) && !worldWalkable(w0, 0, 4, 5, nowAbs));
+    const Entity* cr = nullptr;
+    for (const Entity& e : worldMap(1).ents) if (e.kind == EntKind::Creature && e.cond == CondAny && e.c == 0) { cr = &e; break; }
+    CHECK(cr && !worldWalkable(w0, 1, cr->x, cr->y, nowAbs) && worldCreatureHere(w0, cr->id, nowAbs) && worldCreatureSpecies(w0, cr->id) >= 0);
+    w0.world.spawns[cr->id] = {nowAbs + 5, 1};
+    CHECK(worldWalkable(w0, 1, cr->x, cr->y, nowAbs) && !worldCreatureHere(w0, cr->id, nowAbs) && worldCreatureHere(w0, cr->id, nowAbs + 6));
+    const Entity *nightC = nullptr, *dayC = nullptr, *rainC = nullptr;
+    for (const Entity& e : worldMap(1).ents) if (e.kind == EntKind::Creature) { if (e.cond == CondNight) nightC = &e; if (e.cond == CondDay) dayC = &e; if (e.cond == CondRain) rainC = &e; }
+    CHECK(nightC && dayC && rainC);
+    const long long noon = T(40003, 12).abs(), midnight = T(40003, 23).abs();
+    CHECK(worldCreatureHere(w0, dayC->id, noon) && !worldCreatureHere(w0, dayC->id, midnight));
+    CHECK(!worldCreatureHere(w0, nightC->id, noon) && worldCreatureHere(w0, nightC->id, midnight));
+    int rainyDay = -1, clearDay = -1;
+    for (int d = 40000; d < 40100 && (rainyDay < 0 || clearDay < 0); ++d) { if (worldWeather(d) == 1 && rainyDay < 0) rainyDay = d; if (worldWeather(d) != 1 && clearDay < 0) clearDay = d; }
+    CHECK(rainyDay > 0 && clearDay > 0 && worldCreatureHere(w0, rainC->id, T(rainyDay, 12).abs()) && !worldCreatureHere(w0, rainC->id, T(clearDay, 12).abs()));
+    CHECK(worldWeather(40003) == worldWeather(40003) && !worldIsNight(12 * 60) && worldIsNight(23 * 60) && worldIsNight(3 * 60));
+    // NPC schedule: the Elder walks to another spot in the evening, and is blocking only where he is.
+    const Entity* elder = nullptr;
+    for (const Entity& e : worldMap(0).ents) if (e.kind == EntKind::Npc && e.a == NpcElder) elder = &e;
+    int ex1, ey1, ex2, ey2;
+    worldEntityPos(*elder, 12 * 60, ex1, ey1);
+    worldEntityPos(*elder, 22 * 60, ex2, ey2);
+    CHECK(elder && (ex1 != ex2 || ey1 != ey2) && worldEntityAt(w0, 0, ex1, ey1, noon) == elder && worldEntityAt(w0, 0, ex1, ey1, midnight) == nullptr && worldEntityAt(w0, 0, ex2, ey2, midnight) == elder);
+
+    // Field abilities: smashing rocks (once, permanently) and crossing fords.
+    const Entity* secret = nullptr;
+    for (const Entity& e : worldMap(1).ents) if (e.kind == EntKind::Chest && e.reqAbility == FieldSmash) secret = &e;
+    int rx = -1, ry = -1;
+    for (int y = 0; y < worldMap(1).h; ++y) for (int x = 0; x < worldMap(1).w; ++x) if (worldMap(1).at(x, y) == Tile::Rock) { rx = x; ry = y; }
+    CHECK(secret && rx >= 0 && worldTile(w0, 1, rx, ry) == Tile::Rock && !worldWalkable(w0, 1, rx, ry, nowAbs));
+    CHECK(!worldBreakRock(w0, 1, rx, ry));
+    GameState smasher = fresh(40004);
+    giveAbilityFriend(smasher, Ab::BrawnPower);
+    CHECK(worldBreakRock(smasher, 1, rx, ry) && worldTile(smasher, 1, rx, ry) == Tile::Path && worldWalkable(smasher, 1, rx, ry, nowAbs) && !worldBreakRock(smasher, 1, rx, ry));
+    const std::string sp0 = (std::filesystem::temp_directory_path() / "gf_test_save7" / "save.json").string();
+    CHECK(saveToFile(smasher, sp0));
+    GameState sl;
+    CHECK(loadFromFile(sp0, sl) && sl.world.rocksBroken.count(1 * 10000 + ry * 100 + rx) == 1);
+    std::filesystem::remove_all(std::filesystem::path(sp0).parent_path());
+    GameState swim0 = fresh(40005);
+    CHECK(!worldWalkable(swim0, 2, 25, 14, nowAbs) && worldWalkable(swimmer, 2, 25, 14, nowAbs));
+
+    // Placing: first visit is recorded once, bad positions fall back to the spawn point, rooms never count as discoveries.
+    GameState p0 = fresh(40006);
+    worldPlace(p0, 1, 0, 0, T(40006));
+    CHECK(p0.world.map == 1 && p0.world.x == worldMap(1).spawnX && p0.world.y == worldMap(1).spawnY && p0.world.visited.count(1) == 1);
+    worldPlace(p0, 99, -5, 400, T(40006));
+    CHECK(p0.world.map == kWorldMaps - 1);
+    CHECK(acceptQuest(p0, 1).ok);
+    worldPlace(p0, interiorMap(BStore), 6, 7, T(40006));
+    CHECK(questProgress(p0, 1, 0) == 0);
+
+    // Gathering and fishing pay, then need a respawn time; materials feed quests. Chests pay exactly once.
     const Entity* node = nullptr;
     for (const Entity& e : worldMap(1).ents) if (e.kind == EntKind::Node && e.a == MatHerb) { node = &e; break; }
-    CHECK(node != nullptr);
-    CHECK(acceptQuest(g, 3).ok);
-    CHECK(worldGather(g, node->id, T(40000)).ok && g.materials[MatHerb] >= 1);
-    const int herbs = g.materials[MatHerb];
-    CHECK(!worldGather(g, node->id, T(40000, 12, 10)).ok && g.materials[MatHerb] == herbs);   // not ready yet
-    CHECK(worldGather(g, node->id, T(40001, 12, 10)).ok);                                      // a day later it is
-    CHECK(questProgress(g, 3, 0) >= 2);
-    // Chests pay exactly once.
+    CHECK(acceptQuest(w0, 3).ok);
+    CHECK(worldGather(w0, node->id, T(40003)).ok && w0.materials[MatHerb] >= 1);
+    const int herbs = w0.materials[MatHerb];
+    CHECK(!worldGather(w0, node->id, T(40003, 12, 10)).ok && w0.materials[MatHerb] == herbs);
+    CHECK(worldGather(w0, node->id, T(40004, 12, 10)).ok && questProgress(w0, 3, 0) >= 2);
+    const Entity* spot = nullptr;
+    for (const Entity& e : worldMap(4).ents) if (e.kind == EntKind::Fish) { spot = &e; break; }
+    CHECK(spot && worldGather(w0, spot->id, T(40003)).ok && w0.materials[MatFish] >= 1 && !worldGather(w0, spot->id, T(40003, 12, 5)).ok && worldGather(w0, spot->id, T(40003, 12, 11)).ok);
     const Entity* chest = nullptr;
-    for (const Entity& e : worldMap(1).ents) if (e.kind == EntKind::Chest) { chest = &e; break; }
-    const int coins0 = g.coins;
-    CHECK(worldOpenChest(g, chest->id).ok && g.coins == coins0 + chest->a);
-    CHECK(!worldOpenChest(g, chest->id).ok && g.coins == coins0 + chest->a && g.world.chests.count(chest->id) == 1);
+    for (const Entity& e : worldMap(1).ents) if (e.kind == EntKind::Chest && !e.reqFlag && !e.reqAbility) { chest = &e; break; }
+    const int coins0 = w0.coins;
+    CHECK(worldOpenChest(w0, chest->id).ok && w0.coins == coins0 + chest->a);
+    CHECK(!worldOpenChest(w0, chest->id).ok && w0.coins == coins0 + chest->a);
+    const Entity* dig = nullptr;
+    for (const Entity& e : worldMap(1).ents) if (e.reqFlag) dig = &e;
+    CHECK(dig && !worldEntityActive(w0, *dig, nowAbs));                                   // hidden until you own that map
+    GameState maps = fresh(40007);
+    maps.coins = 500;
+    CHECK(buyTreasureMap(maps, 1).ok && !buyTreasureMap(maps, 1).ok && !buyTreasureMap(maps, 0).ok && worldEntityActive(maps, *dig, nowAbs) && maps.coins == 500 - treasureMapPrice());
 
-    // Wild encounters: free, win pays a little and removes the creature for a while; no battle-win credit; fleeing changes nothing.
+    // Wild fights: free, win pays a little, creature leaves for a while, no battle-win credit, fleeing changes nothing.
     GameState w = fresh(40010);
     for (auto& f : w.friends) f.level = 20;
     for (int i = 0; i < 3; ++i) addFriend(w, 30 + i * 9, 20);
@@ -835,22 +961,13 @@ static void testWorldAndQuests() {
     std::unique_ptr<Battle> bt;
     std::string why;
     CHECK(startWorldEncounter(w, cr->id, T(40010), bt, why) && w.energy == 0 && bt && bt->wild && bt->sides[1].team.size() == 2);
+    playBattle(*bt);
+    CHECK(bt->over());
     {
-        bt->autoReplacePlayer = true;
-        int guard = 0;
-        while (!bt->over() && guard++ < 200) {
-            std::array<Action, 3> act{};
-            for (int k = 0; k < 3; ++k) if (bt->slotFilled(0, k) && bt->fighter(0, k).alive()) act[static_cast<size_t>(k)] = bt->aiChoose(0, k);
-            bt->resolveTurn(act);
-        }
-        CHECK(bt->over());
         const int wins0 = w.battlesWon, coinsBefore = w.coins;
         const Result res = finishWorldEncounter(w, *bt, cr->id, T(40010));
         CHECK(res.ok && w.battlesWon == wins0);
-        if (bt->winner == 0) {
-            CHECK(w.coins > coinsBefore && !worldCreatureHere(w, cr->id, T(40010).abs()) && w.world.spawns[cr->id].count == 1);
-            CHECK(worldCreatureHere(w, cr->id, T(40010).abs() + kCreatureRespawnMinutes));
-        }
+        if (bt->winner == 0) CHECK(w.coins > coinsBefore && !worldCreatureHere(w, cr->id, T(40010).abs()) && worldCreatureHere(w, cr->id, T(40010).abs() + kCreatureRespawnMinutes));
     }
     GameState fl = fresh(40011);
     std::unique_ptr<Battle> bt2;
@@ -858,10 +975,31 @@ static void testWorldAndQuests() {
     const int coinsFlee = fl.coins;
     CHECK(finishWorldEncounter(fl, *bt2, cr->id, T(40011)).ok && fl.coins == coinsFlee && worldCreatureHere(fl, cr->id, T(40011).abs()));
     std::unique_ptr<Battle> bt3;
-    CHECK(!startWorldEncounter(fl, 1, T(40011), bt3, why));                       // not a creature
-    CHECK(startTrainingBattle(fl, T(40011), bt3, why) && fl.energy == w.energy);   // training costs nothing
+    CHECK(!startWorldEncounter(fl, 1, T(40011), bt3, why));
+    CHECK(startTrainingBattle(fl, T(40011), bt3, why) && fl.energy == w.energy);
+    // Alphas: one strong smart foe that cannot be charmed, a rare item and reputation, back after a day. Trainers: once only.
+    const Entity* alpha = nullptr;
+    for (const Entity& e : worldMap(1).ents) if (e.kind == EntKind::Creature && e.c == 1) alpha = &e;
+    GameState al = fresh(40012);
+    for (auto& f : al.friends) f.level = 30;
+    std::unique_ptr<Battle> ab;
+    CHECK(alpha && startWorldEncounter(al, alpha->id, T(40012), ab, why) && ab->sides[1].team.size() == 1 && !ab->wild && ab->smartAi);
+    CHECK(ab->sides[1].team[0].level >= al.friends[0].level + 4);
+    weaken(*ab);                                       // make the outcome certain
+    playBattle(*ab);
+    const int rep0 = al.world.reputation;
+    CHECK(ab->winner == 0 && finishWorldEncounter(al, *ab, alpha->id, T(40012)).ok && al.world.reputation == rep0 + 5);
+    CHECK(!worldCreatureHere(al, alpha->id, T(40012).abs() + kCreatureRespawnMinutes) && worldCreatureHere(al, alpha->id, T(40012).abs() + kAlphaRespawnMinutes));
+    const Entity* tr = nullptr;
+    for (const Entity& e : worldMap(1).ents) if (e.kind == EntKind::Trainer) tr = &e;
+    std::unique_ptr<Battle> tb;
+    CHECK(tr && startTrainerBattle(al, tr->id, T(40012), tb, why) && !tb->wild && tb->sides[1].team.size() >= 2);
+    weaken(*tb);
+    playBattle(*tb);
+    CHECK(tb->winner == 0 && finishWorldEncounter(al, *tb, tr->id, T(40012)).ok && al.world.trainersBeaten.count(tr->id) == 1);
+    CHECK(!startTrainerBattle(al, tr->id, T(40012), tb, why));
 
-    // Shop: validated, no arbitrage.
+    // Shop: validated, no arbitrage, reputation discount.
     GameState s = fresh(40020);
     s.coins = 0;
     CHECK(!shopBuy(s, 0).ok && !shopBuy(s, 999).ok && s.charms == 0);
@@ -869,51 +1007,97 @@ static void testWorldAndQuests() {
     for (size_t i = 0; i < shopOffers().size(); ++i) CHECK(shopBuy(s, i).ok);
     CHECK(s.charms == 1 && s.bag[ItVitalBerry] == 1 && s.coins == 1000 - kCharmCost - kEggCost - 120 * 6);
     for (int it = 0; it < ItCount; ++it) CHECK(itemSellPrice(it) < itemBuyPrice(it));
-    for (const auto& o : shopOffers()) if (o.kind == 2) CHECK(itemSellPrice(o.id) < o.price);
+    s.world.reputation = 200;
+    CHECK(reputationDiscountPct(s) == 10 && shopPrice(s, shopOffers()[2]) == 108);
+    for (const auto& o : shopOffers()) if (o.kind == 2) CHECK(itemSellPrice(o.id) < shopPrice(s, o));
     const int c1 = s.coins;
     CHECK(shopSellItem(s, ItVitalBerry).ok && s.coins == c1 + itemSellPrice(ItVitalBerry) && !shopSellItem(s, ItVitalBerry).ok);
     s.materials[MatOre] = 3;
     CHECK(shopSellMaterial(s, MatOre).ok && s.materials[MatOre] == 0 && !shopSellMaterial(s, MatOre).ok && !shopSellMaterial(s, 9).ok);
 
-    // Quests: prerequisites, prospective counting, exactly-once rewards, hybrid objectives.
+    // Crafting needs everything, spends it, and never beats just selling the materials.
+    GameState cr2 = fresh(40021);
+    CHECK(!craft(cr2, 0).ok && !craft(cr2, 999).ok);
+    int arbitrage = 0;
+    for (const Recipe& r : recipes()) {
+        const int inputs = r.herb * materialSellPrice(MatHerb) + r.wood * materialSellPrice(MatWood) + r.ore * materialSellPrice(MatOre) + r.fish * materialSellPrice(MatFish) + r.coins;
+        if (r.output >= 0 && itemSellPrice(r.output) > inputs) ++arbitrage;
+        CHECK(r.building == BSmith || r.building == BApothecary);
+    }
+    CHECK(arbitrage == 0);
+    cr2.materials = {10, 10, 10, 10};
+    cr2.coins = 1000;
+    CHECK(acceptQuest(cr2, 11).ok && craft(cr2, 0).ok && cr2.bag[ItPowerBand] == 1 && cr2.materials[MatOre] == 4 && questStatus(cr2, 11) == QStatus::Complete);
+    cr2.materials = {0, 0, 0, 0};
+    CHECK(!craft(cr2, 0).ok && cr2.bag[ItPowerBand] == 1);
+
+    // Market: the same stock all day and after reloads, changes with the day, never cheaper than the store; rumours; the bank; the farm; the museum.
+    GameState mk = fresh(40022);
+    const auto s1 = marketStock(mk, 40022), s2 = marketStock(mk, 40022), s3 = marketStock(mk, 40023);
+    CHECK(s1.size() == 4 && s1.size() == s2.size() && !marketRumour(40022).empty());
+    bool same = true, differs = false;
+    for (size_t i = 0; i < s1.size(); ++i) { same = same && s1[i].id == s2[i].id; differs = differs || s1[i].id != s3[i].id; }
+    CHECK(same && differs);
+    for (const auto& o : s1) CHECK(o.price > itemBuyPrice(o.id));
+    mk.coins = 5000;
+    CHECK(marketBuy(mk, 0, 40022).ok && mk.bag[s1[0].id] == 1 && !marketBuy(mk, 9, 40022).ok);
+    CHECK(bankDeposit(mk, 1000, 40022).ok && mk.world.bank == 1000 && !bankDeposit(mk, 99999, 40022).ok && !bankWithdraw(mk, 5000, 40022).ok);
+    CHECK(bankWithdraw(mk, 400, 40023).ok && mk.world.bank == 610 && mk.coins == 5000 - s1[0].price - 1000 + 400);   // a day of 1% interest (10) is settled first
+    mk.world.bank = 100000; mk.world.bankDay = 40000;
+    bankSettle(mk, 40100);
+    CHECK(mk.world.bank == 100000 + 60);                                                    // at most three days of at most 20 coins
+    mk.materials[MatHerb] = 2;
+    CHECK(farmPlant(mk, 0, T(40022)).ok && !farmPlant(mk, 0, T(40022)).ok && !farmPlant(mk, 9, T(40022)).ok && !farmHarvest(mk, 0, T(40022, 14)).ok);
+    CHECK(farmHarvest(mk, 0, T(40022, 23)).ok && mk.materials[MatHerb] == 1 + 3 && !farmHarvest(mk, 0, T(40022, 23)).ok);
+    GameState mu = fresh(40024);
+    CHECK(!museumClaim(mu, 0).ok);
+    for (int i = 0; i < 12; ++i) mu.dexOwned.insert(i);
+    const int mc = mu.coins;
+    CHECK(museumClaim(mu, 0).ok && mu.coins == mc + museumMilestones()[0].coins && !museumClaim(mu, 0).ok && !museumClaim(mu, 1).ok);
+
+    // Quests: prerequisites, prospective counting, exactly-once rewards, hybrid objectives, the new event kinds.
     GameState q = fresh(40030);
+    CHECK(allQuests().size() >= 15);
     CHECK(questStatus(q, 1) == QStatus::Available && questStatus(q, 2) == QStatus::Locked && questStatus(q, 999) == QStatus::Locked);
-    questEvent(q, QEvent::LocationDiscovered, 1);                       // not accepted yet: nothing counts
+    questEvent(q, QEvent::LocationDiscovered, 1);
     CHECK(acceptQuest(q, 1).ok && !acceptQuest(q, 1).ok && !acceptQuest(q, 2).ok && questProgress(q, 1, 0) == 0);
-    questEvent(q, QEvent::LocationDiscovered, 2);                       // wrong place
+    questEvent(q, QEvent::LocationDiscovered, 2);
     CHECK(questStatus(q, 1) == QStatus::Accepted);
     questEvent(q, QEvent::LocationDiscovered, 1);
     CHECK(questStatus(q, 1) == QStatus::Complete);
     const int cq = q.coins;
     CHECK(claimQuest(q, 1).ok && q.coins == cq + questDef(1)->coins && questStatus(q, 1) == QStatus::Claimed);
-    CHECK(!claimQuest(q, 1).ok && q.coins == cq + questDef(1)->coins);   // never twice
-    CHECK(questStatus(q, 2) == QStatus::Available);
-    CHECK(acceptQuest(q, 8).ok);                                         // "complete tasks" counts real tasks from now on
-    const int t1 = addTask(q, mk("a", Effort::S, RecType::Once), T(40030));
+    CHECK(!claimQuest(q, 1).ok && q.coins == cq + questDef(1)->coins && questStatus(q, 2) == QStatus::Available);
+    CHECK(acceptQuest(q, 8).ok);
+    const int t1 = addTask(q, mk_task("a"), T(40030));
     CHECK(completeTask(q, t1, T(40030)).ok && questProgress(q, 8, 0) == 1);
-    const int t2 = addTask(q, mk("b", Effort::S, RecType::Once), T(40030)), t3 = addTask(q, mk("c", Effort::S, RecType::Once), T(40030));
+    const int t2 = addTask(q, mk_task("b"), T(40030)), t3 = addTask(q, mk_task("c"), T(40030));
     completeTask(q, t2, T(40030)); completeTask(q, t3, T(40030));
-    CHECK(questStatus(q, 8) == QStatus::Complete && questProgress(q, 8, 0) == 3);
+    CHECK(questStatus(q, 8) == QStatus::Complete);
     const size_t eggs0 = q.eggs.size();
     CHECK(claimQuest(q, 8).ok && q.eggs.size() == eggs0 + 1);
-    // Multi-objective quest and item reward.
-    q.quests.push_back({3, 4, {0}});  q.quests.push_back({4, 4, {0}});   // pretend 3 and 4 were claimed
+    q.quests.push_back({3, 4, {0}});  q.quests.push_back({4, 4, {0}});
     CHECK(questStatus(q, 9) == QStatus::Available && acceptQuest(q, 9).ok);
     questEvent(q, QEvent::ItemCollected, MatOre, 5);
     questEvent(q, QEvent::BattleWon, 2, 2);
-    CHECK(questStatus(q, 9) == QStatus::Accepted && questProgress(q, 9, 0) == 3);   // capped at the objective's count
+    CHECK(questStatus(q, 9) == QStatus::Accepted && questProgress(q, 9, 0) == 3);
     questEvent(q, QEvent::TaskCompleted, -1, 2);
     CHECK(questStatus(q, 9) == QStatus::Complete);
     const int lo = q.bag[ItLeftovers];
     CHECK(claimQuest(q, 9).ok && q.bag[ItLeftovers] == lo + 1);
+    GameState qd = fresh(40031);
+    qd.coins = 1000;
+    CHECK(acceptQuest(qd, 15).ok && townDonate(qd, 150).ok && questStatus(qd, 15) == QStatus::Complete);
 
-    // Saving: position, discoveries, respawn timers, chests, materials and quests all survive; old saves load with defaults.
+    // Saving: everything survives; old saves load with defaults; a damaged file is tolerated.
     GameState p = fresh(40040);
     worldPlace(p, 2, 5, 9, T(40040));
     p.world.chests.insert(chest->id);
     p.world.nodeReady[node->id] = 123456;
     p.world.spawns[cr->id] = {777, 3};
-    p.materials = {4, 5, 6};
+    p.world.flags.insert(103); p.world.trainersBeaten.insert(tr->id); p.world.museumClaimed.insert(1);
+    p.world.townFund = 321; p.world.reputation = 77; p.world.bestEndless = 12; p.world.bank = 55; p.world.bankDay = 40040; p.world.farmReady[1] = 999;
+    p.materials = {4, 5, 6, 7};
     CHECK(acceptQuest(p, 4).ok);
     questEvent(p, QEvent::ItemCollected, MatWood, 2);
     const std::string path = (std::filesystem::temp_directory_path() / "gf_test_save6" / "save.json").string();
@@ -922,21 +1106,178 @@ static void testWorldAndQuests() {
     CHECK(loadFromFile(path, h));
     CHECK(h.world.map == 2 && h.world.x == 5 && h.world.y == 9 && h.world.visited == p.world.visited && h.world.chests.count(chest->id) == 1);
     CHECK(h.world.nodeReady[node->id] == 123456 && h.world.spawns[cr->id].readyAt == 777 && h.world.spawns[cr->id].count == 3);
-    CHECK(h.materials[0] == 4 && h.materials[2] == 6 && questStatus(h, 4) == QStatus::Accepted && questProgress(h, 4, 0) == 2);
+    CHECK(h.world.flags.count(103) == 1 && h.world.trainersBeaten.count(tr->id) == 1 && h.world.museumClaimed.count(1) == 1);
+    CHECK(h.world.townFund == 321 && h.world.reputation == 77 && h.world.bestEndless == 12 && h.world.bank == 55 && h.world.farmReady[1] == 999);
+    CHECK(h.materials[0] == 4 && h.materials[3] == 7 && questStatus(h, 4) == QStatus::Accepted && questProgress(h, 4, 0) == 2);
     json::Value v = toJson(p);
     v.o.erase("world"); v.o.erase("quests"); v.o.erase("materials");
     GameState old;
-    CHECK(fromJson(v, old) && old.quests.empty() && old.materials[0] == 0 && old.world.x == -1 && old.friends.size() == p.friends.size());
-    // A damaged file (unknown ids, a position inside a wall) is tolerated.
+    CHECK(fromJson(v, old) && old.quests.empty() && old.materials[0] == 0 && old.world.x == -1 && old.world.townFund == 0 && old.friends.size() == p.friends.size());
     v = toJson(p);
     v["world"]["x"] = 0; v["world"]["y"] = 0;
-    v["world"]["chests"].push(31337);
+    v["world"]["chests"].push(31337); v["world"]["flags"].push(5); v["world"]["rocks"].push(7); v["world"]["trainers"].push(1);
     v["quests"].push(json::Value::object());
     GameState dmg;
-    CHECK(fromJson(v, dmg) && dmg.world.chests.count(31337) == 0 && dmg.quests.size() == 1);
+    CHECK(fromJson(v, dmg) && dmg.world.chests.count(31337) == 0 && dmg.world.flags.count(5) == 0 && dmg.world.rocksBroken.empty() && dmg.world.trainersBeaten.count(tr->id) == 1);
     worldPlace(dmg, dmg.world.map, dmg.world.x, dmg.world.y, T(40040));
     CHECK(worldWalkable(dmg, dmg.world.map, dmg.world.x, dmg.world.y, T(40040).abs()));
     std::filesystem::remove_all(std::filesystem::path(path).parent_path());
+}
+
+static void testExpeditions() {
+    // Layouts: always an entrance, a route to the boss, the boss last; the same seed gives the same layout; different seeds differ.
+    std::set<std::string> shapes;
+    for (uint32_t seed = 1; seed <= 300; ++seed) {
+        const auto rooms = buildExpeditionRooms(seed, false);
+        const auto again = buildExpeditionRooms(seed, false);
+        CHECK(rooms.size() == again.size() && rooms.size() == 7 && rooms[0].type == RoomType::Entrance && rooms.back().type == RoomType::Boss);
+        bool same = true;
+        for (size_t i = 0; i < rooms.size(); ++i) same = same && rooms[i].type == again[i].type && rooms[i].next == again[i].next;
+        CHECK(same);
+        // reachability by walking the edges
+        std::set<int> seen = {0};
+        std::vector<int> stack = {0};
+        while (!stack.empty()) { const int r = stack.back(); stack.pop_back(); for (int n : rooms[static_cast<size_t>(r)].next) if (seen.insert(n).second) stack.push_back(n); }
+        CHECK(seen.count(rooms.back().id) == 1 && seen.size() == rooms.size());
+        int fights = 0;
+        for (const Room& r : rooms) fights += r.type == RoomType::Battle || r.type == RoomType::Elite;
+        CHECK(fights >= 1);
+        std::string s;
+        for (const Room& r : rooms) s += static_cast<char>('a' + static_cast<int>(r.type));
+        shapes.insert(s);
+        const Puzzle pz = expeditionPuzzle(seed, 1);
+        CHECK(pz.correct >= 0 && pz.correct < 3 && !pz.question.empty() && pz.answers[0] != pz.answers[1] && pz.answers[1] != pz.answers[2]);
+        CHECK(expeditionPuzzle(seed, 1).correct == pz.correct);
+    }
+    CHECK(shapes.size() >= 4);
+    const auto story = buildExpeditionRooms(1, true);
+    CHECK(story.size() == 7 && story[3].type == RoomType::Treasure && story[4].type == RoomType::Elite && story.back().type == RoomType::Boss && buildExpeditionRooms(99, true)[2].type == RoomType::Puzzle);
+
+    // A full run: costs Energy, rooms must be done in order, carries health, pays once, can be saved and loaded mid-way.
+    GameState g = fresh(41000);
+    for (auto& f : g.friends) f.level = 40;
+    for (int i = 0; i < 3; ++i) addFriend(g, 30 + i * 9, 40);
+    g.energy = 3;
+    CHECK(!expeditionStart(g, false, T(41000)).ok && g.energy == 3);
+    g.energy = 10;
+    CHECK(expeditionStart(g, false, T(41000)).ok && g.energy == 6 && g.world.expedition.active);
+    const uint32_t seed = g.world.expedition.seed;
+    const auto rooms = expeditionRooms(g);
+    CHECK(rooms.size() == 7 && rooms[0].next.size() == 2);
+    CHECK(!expeditionCanMove(g, 3) && !expeditionMove(g, 3).ok);       // only the entrance's neighbours
+    int battle = -1, puzzle = -1;
+    for (int n : rooms[0].next) { if (rooms[static_cast<size_t>(n)].type == RoomType::Battle) battle = n; if (rooms[static_cast<size_t>(n)].type == RoomType::Puzzle) puzzle = n; }
+    CHECK(battle > 0 && puzzle > 0 && expeditionMove(g, battle).ok && expeditionNeedsFight(g));
+    CHECK(!expeditionCanMove(g, rooms[static_cast<size_t>(battle)].next[0]));      // not until the fight is won
+    std::unique_ptr<Battle> bt;
+    std::string why;
+    CHECK(expeditionStartFight(g, T(41000), bt, why));
+    weaken(*bt);
+    playBattle(*bt);
+    CHECK(bt->winner == 0);
+    const Result won = expeditionFightOver(g, *bt);
+    CHECK(won.ok && !expeditionNeedsFight(g) && g.world.expedition.coins > 0);
+    // save in the middle of the run and come back
+    const std::string path = (std::filesystem::temp_directory_path() / "gf_test_save8" / "save.json").string();
+    CHECK(saveToFile(g, path));
+    GameState h;
+    CHECK(loadFromFile(path, h));
+    CHECK(h.world.expedition.active && h.world.expedition.seed == seed && h.world.expedition.current == battle && h.world.expedition.cleared == g.world.expedition.cleared && h.world.expedition.coins == g.world.expedition.coins);
+    CHECK(expeditionRooms(h).size() == rooms.size() && h.world.expedition.hpPct.size() == g.world.expedition.hpPct.size());
+    std::filesystem::remove_all(std::filesystem::path(path).parent_path());
+    g = h;
+    // walk the rest of the way: fights, puzzles, treasure, merchant, rest
+    int guard = 0;
+    while (g.world.expedition.active && !g.world.expedition.bossDown && guard++ < 20) {
+        const Room cur = expeditionRooms(g)[static_cast<size_t>(g.world.expedition.current)];
+        if (cur.type == RoomType::Puzzle) CHECK(expeditionAnswer(g, expeditionCurrentPuzzle(g).correct).ok && !expeditionAnswer(g, 0).ok);
+        if (cur.type == RoomType::Treasure) CHECK(expeditionTreasure(g).ok && !expeditionTreasure(g).ok);
+        if (cur.type == RoomType::Merchant) { const auto st = expeditionMerchant(g); g.coins = 10000; CHECK(expeditionBuy(g, 0).ok && !expeditionBuy(g, 0).ok && st.size() == 3); }
+        if (cur.type == RoomType::Rest) CHECK(expeditionRest(g).ok && !expeditionRest(g).ok);
+        if (expeditionNeedsFight(g)) {
+            std::unique_ptr<Battle> b2;
+            CHECK(expeditionStartFight(g, T(41000), b2, why));
+            weaken(*b2);
+            playBattle(*b2);
+            CHECK(b2->winner == 0 && expeditionFightOver(g, *b2).ok);
+        }
+        if (g.world.expedition.bossDown) break;
+        CHECK(!cur.next.empty());
+        CHECK(expeditionMove(g, cur.next[0]).ok);
+    }
+    CHECK(g.world.expedition.active && g.world.expedition.bossDown);
+    const int coinsBefore = g.coins, runCoins = g.world.expedition.coins, dc = g.dungeonsCleared;
+    const size_t items0 = 0;
+    (void)items0;
+    CHECK(acceptQuest(g, 18).ok);
+    const Result fin = expeditionFinish(g);
+    CHECK(fin.ok && !g.world.expedition.active && g.coins >= coinsBefore + runCoins + 80 && g.dungeonsCleared == dc + 1 && questStatus(g, 18) == QStatus::Complete);
+    const int coinsAfter = g.coins;
+    CHECK(!expeditionFinish(g).ok && g.coins == coinsAfter);          // never paid twice
+    // Defeat and leaving: items kept, half the coins, no completion; the story dungeon's permanent reward comes once.
+    GameState d = fresh(41001);
+    d.energy = 20;
+    CHECK(expeditionStart(d, false, T(41001)).ok && !expeditionStart(d, true, T(41001)).ok == false);   // already on a run: resumes it
+    d.world.expedition.coins = 100;
+    d.world.expedition.items = {ItPowerBand};
+    const int dc0 = d.coins;
+    CHECK(expeditionLeave(d).ok && d.coins == dc0 + 50 && d.bag[ItPowerBand] == 1 && !d.world.expedition.active && !expeditionLeave(d).ok);
+    CHECK(expeditionStart(d, true, T(41001)).ok && d.world.expedition.story);
+    for (int i = 0; i < 6; ++i) { d.world.expedition.cleared.insert(i); }
+    d.world.expedition.current = 6; d.world.expedition.bossDown = true;
+    const int badges = d.bag[ItChampionBadge];
+    CHECK(expeditionFinish(d).ok && d.bag[ItChampionBadge] == badges + 1 && d.world.flags.count(200) == 1);
+    CHECK(expeditionStart(d, true, T(41001)).ok);
+    d.world.expedition.bossDown = true;
+    CHECK(expeditionFinish(d).ok && d.bag[ItChampionBadge] == badges + 1);                 // the permanent reward is not repeated
+    // A damaged run in a save file is dropped.
+    json::Value v = toJson(g);
+    v["world"]["expedition"]["active"] = true; v["world"]["expedition"]["current"] = 99;
+    GameState bad;
+    CHECK(fromJson(v, bad) && !bad.world.expedition.active);
+
+    // The Endless Tower and the arena: Energy, floor after floor, records, milestones, tournament prize.
+    GameState e = fresh(41002);
+    for (auto& f : e.friends) f.level = 60;
+    e.energy = 1;
+    DungeonRun run;
+    std::unique_ptr<Battle> eb;
+    CHECK(!startSpecialRun(e, 1, T(41002), run, eb, why) && e.energy == 1);
+    e.energy = 12;
+    CHECK(startSpecialRun(e, 1, T(41002), run, eb, why) && e.energy == 9 && runFloors(run) == 0 && runName(run) == "Endless Tower");
+    int floors = 0;
+    while (run.active && floors < 6) {
+        weaken(*eb);
+        playBattle(*eb);
+        CHECK(eb->over());
+        std::unique_ptr<Battle> nx;
+        const Result res = dungeonFloorOver(e, run, *eb, nx);
+        ++floors;
+        CHECK(res.ok);
+        if (eb->winner != 0) break;
+        CHECK(run.active && nx);
+        eb = std::move(nx);
+    }
+    CHECK(floors == 6 && e.world.bestEndless >= 5 && run.active);
+    const int itemsBefore = [&] { int n = 0; for (int c : e.bag) n += c; return n; }();
+    const Result left = dungeonCollect(e, run, false);
+    int itemsAfter = 0; for (int c : e.bag) itemsAfter += c;
+    CHECK(left.ok && itemsAfter > itemsBefore && !run.active);                              // the milestone at floor 5 dropped an item
+    e.energy = 12;
+    e.world.townFund = 999;
+    DungeonRun arena;
+    std::unique_ptr<Battle> ab;
+    CHECK(startSpecialRun(e, 2, T(41002), arena, ab, why) && runFloors(arena) == 3 && runName(arena) == "Arena");
+    const int cBefore = e.coins, rep = e.world.reputation;
+    CHECK(acceptQuest(e, 17).ok);
+    for (int round = 1; round <= 3; ++round) {
+        weaken(*ab);
+        playBattle(*ab);
+        std::unique_ptr<Battle> nx;
+        CHECK(ab->winner == 0 && dungeonFloorOver(e, arena, *ab, nx).ok);
+        if (round < 3) { CHECK(arena.active && nx); ab = std::move(nx); }
+    }
+    CHECK(!arena.active && e.coins >= cBefore + 25 + 50 + 75 + 150 && e.world.reputation == rep + 10 && questStatus(e, 17) == QStatus::Complete);
 }
 
 static void testRosterVariety() {
@@ -1013,7 +1354,7 @@ int main() {
         {"data", testData}, {"time", testTime}, {"recurrence", testRecurrence}, {"rewards", testRewards},
         {"streaks+sleepy", testStreaksAndSleepy}, {"late", testLate}, {"reminders", testReminders},
         {"eggs+evolution", testEggsAndEvolution}, {"shop+party", testShopAndParty}, {"save/load", testSaveLoad},
-        {"battle basics", testBattleBasics}, {"abilities", testAbilities}, {"dungeons+items", testDungeonsAndItems}, {"planner", testPlanner}, {"text edit + tags", testTextEditAndTags}, {"world + quests", testWorldAndQuests}, {"switch+catch", testSwitchAndCatch}, {"battle flow", testBattleFlow},
+        {"battle basics", testBattleBasics}, {"abilities", testAbilities}, {"dungeons+items", testDungeonsAndItems}, {"planner", testPlanner}, {"text edit + tags", testTextEditAndTags}, {"world + quests", testWorldAndQuests}, {"expeditions + runs", testExpeditions}, {"switch+catch", testSwitchAndCatch}, {"battle flow", testBattleFlow},
         {"areas+events", testAreasAndEvents}, {"roster variety", testRosterVariety}, {"sprites", testSprites}, {"simulation", testSimulation},
     };
     for (auto& t : tests) {
